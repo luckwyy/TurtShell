@@ -1,0 +1,1557 @@
+<script setup lang="ts">
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  provide,
+  ref,
+  watch
+} from 'vue'
+import TreeNode from './TreeNode.vue'
+import PerlPanel from './PerlPanel.vue'
+import PortsPanel from './PortsPanel.vue'
+import LogPanel from './LogPanel.vue'
+import LogViewer from './LogViewer.vue'
+import DirPicker from './DirPicker.vue'
+import ServerStatusPanel from './ServerStatusPanel.vue'
+import TerminalList from './TerminalList.vue'
+import TerminalView from './TerminalView.vue'
+import { humanSize, type DownloadDirResult, type OpLogFile, type RemoteEntry } from '../types'
+import { useColResize } from '../composables/use-col-resize'
+import { ActiveKey, SidKey, showHidden, sideOpen } from '../session'
+import { createTerminalStore, TerminalKey } from '../terminal-store'
+
+/**
+ * 一个文件区实例 = 一个会话。
+ * 所有已打开的会话各有一份实例（非活动的用 v-show 隐藏，这样路径、勾选、
+ * 日志视图、面板位置都留着，切回来还是原来那一眼）。
+ * sid 在实例生命周期内不变，解构出来省去逐处 props.sid。
+ */
+const props = defineProps<{ sid: string; active: boolean; serverKey: string }>()
+const sid = props.sid
+provide(SidKey, sid)
+
+/**
+ * 终端状态：左侧列表 + 右侧显示，两边共享同一个 store。
+ * 每个会话一份，所以两台服务器的终端互不干扰。
+ */
+const termStore = createTerminalStore(sid, props.serverKey)
+provide(TerminalKey, termStore)
+provide(ActiveKey, computed(() => props.active))
+
+/**
+ * 表头列宽可拖动；名称列是弹性列，吃掉剩余空间。
+ *
+ * `min` 是**内容完整显示所需的最小宽度**，实测得来（把列压到 1px 读 scrollWidth，
+ * 表头与单元格取大者）：大小 71、修改时间 130、权限 83。下限绝不能比它小——
+ * 早先为了「能拖得动」把下限降到 52，结果拖到底时数字和表头「大小」一起被
+ * ellipsis 裁空，整列看起来像消失了。
+ *
+ * 想拖动有余量，只能把**默认宽度**放宽（默认 100 / 158 / 104，比内容多 20~28px），
+ * 而不是把下限压低：这一列的内容长度是固定的，能拖多远 = 默认宽 − 内容宽，
+ * 这是面板宽度固定时的几何必然。
+ */
+const colW = useColResize([
+  { key: 'check', width: 44, min: 44, noResize: true },
+  { key: 'name', flex: true, min: 140 },
+  { key: 'size', width: 96, min: 72 },
+  { key: 'time', width: 168, min: 132 },
+  { key: 'rights', width: 108, min: 84 }
+])
+
+const currentPath = ref('/')
+const entries = ref<RemoteEntry[]>([])
+const loading = ref(false)
+const errMsg = ref('')
+const notice = ref('')
+let noticeTimer: number | undefined
+
+/** 清空提示条（同时停掉自动消失计时） */
+function clearNotice(): void {
+  notice.value = ''
+  if (noticeTimer !== undefined) {
+    window.clearTimeout(noticeTimer)
+    noticeTimer = undefined
+  }
+}
+
+/** 成功提示：几秒后自动消失，不再一直挂着挡列表（进度看底部传输面板） */
+function showNotice(text: string, ms = 6000): void {
+  notice.value = text
+  if (noticeTimer !== undefined) window.clearTimeout(noticeTimer)
+  noticeTimer = window.setTimeout(() => {
+    notice.value = ''
+    noticeTimer = undefined
+  }, ms)
+}
+const selected = ref('')
+/** 复选框多选：只服务于「批量下载」，与单选的 selected 互不影响 */
+const checked = ref<string[]>([])
+const busy = ref(false)
+const tools = ref(false)
+/**
+ * 左栏标签页：目录树 / Perl 后台进程 / 传输层端口（TCP+UDP） / 操作日志 / 服务器状态 / 终端
+ *
+ * 「终端」这一项比较特殊：左侧显示的是终端**列表**，
+ * 终端本体显示在右侧主区（和文件列表同一块地方）。
+ */
+type SideTab = 'tree' | 'perl' | 'tcp' | 'log' | 'status' | 'term'
+const sideTab = ref<SideTab>('tree')
+
+/** 右侧的日志查看器（只读）。打开时占据文件列表的位置 */
+const logView = ref<{ open: boolean; file: OpLogFile | null; dir: string }>({
+  open: false,
+  file: null,
+  dir: ''
+})
+
+function setTab(t: SideTab): void {
+  sideTab.value = t
+  // 离开日志标签就回到文件列表，避免右侧定格在一份日志上
+  if (t !== 'log') logView.value.open = false
+}
+
+function openLog(f: OpLogFile, dir: string): void {
+  logView.value = { open: true, file: f, dir }
+}
+
+function closeLog(): void {
+  logView.value.open = false
+}
+
+const editor = ref({
+  open: false,
+  path: '',
+  name: '',
+  content: '',
+  /** 打开时的原文，用来判断「有未保存改动」——切换/关闭标签前要拦一下 */
+  original: '',
+  size: 0,
+  utf8: true,
+  saving: false,
+  msg: ''
+})
+
+function toolDo(fn: () => void | Promise<void>): void {
+  tools.value = false
+  void fn()
+}
+
+/**
+ * 切换隐藏文件显示。菜单**不关闭**：勾选状态就在眼前，用户能立刻看到效果，
+ * 想关掉再点别处即可（点菜单外仍会收起）。
+ */
+function toggleHidden(): void {
+  showHidden.value = !showHidden.value
+}
+
+const dragOver = ref(false)
+const dropDir = ref('')
+let dragDepth = 0
+
+/** 远程操作阻塞遮罩：删除 / 重命名 / 打开目录时全屏等待，避免用户重复点击 */
+const blocking = ref<{ active: boolean; text: string }>({ active: false, text: '' })
+const waited = ref(0)
+let ticker: number | undefined
+// 嵌套计数：load() 里也可能被带遮罩的操作调用，计数可避免内层提前收起遮罩
+let blockDepth = 0
+
+function beginBlock(text: string): void {
+  blockDepth++
+  if (blockDepth > 1) {
+    // 已有遮罩在显示：只更新文案，不重置计时器
+    blocking.value.text = text
+    return
+  }
+  blocking.value = { active: true, text }
+  waited.value = 0
+  const t0 = Date.now()
+  ticker = window.setInterval(() => {
+    waited.value = Math.round((Date.now() - t0) / 1000)
+  }, 500)
+}
+
+function setBlockText(text: string): void {
+  if (blocking.value.active) blocking.value.text = text
+}
+
+function endBlock(): void {
+  blockDepth = Math.max(0, blockDepth - 1)
+  if (blockDepth > 0) return
+  blocking.value.active = false
+  if (ticker !== undefined) {
+    window.clearInterval(ticker)
+    ticker = undefined
+  }
+}
+
+const textDlg = ref<{
+  open: boolean
+  title: string
+  value: string
+  resolve?: (v: string | null) => void
+}>({ open: false, title: '', value: '' })
+
+const confirmDlg = ref<{ open: boolean; text: string; resolve?: (v: boolean) => void }>({
+  open: false,
+  text: ''
+})
+
+const menu = ref<{ open: boolean; x: number; y: number; entry: RemoteEntry | null }>({
+  open: false,
+  x: 0,
+  y: 0,
+  entry: null
+})
+
+function join(dir: string, name: string): string {
+  if (!dir || dir === '/') return '/' + name
+  return dir.replace(/\/+$/, '') + '/' + name
+}
+
+function askText(title: string, value = ''): Promise<string | null> {
+  return new Promise((resolve) => {
+    textDlg.value = { open: true, title, value, resolve }
+  })
+}
+
+function askConfirm(text: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    confirmDlg.value = { open: true, text, resolve }
+  })
+}
+
+function submitText(): void {
+  const d = textDlg.value
+  d.open = false
+  d.resolve?.(d.value.trim() || null)
+}
+
+function cancelText(): void {
+  const d = textDlg.value
+  d.open = false
+  d.resolve?.(null)
+}
+
+function submitConfirm(v: boolean): void {
+  const d = confirmDlg.value
+  d.open = false
+  d.resolve?.(v)
+}
+
+/** 等 Vue 更新完 DOM，再等浏览器真正画出这一帧（大目录一次性渲染几千行会很耗时） */
+function afterPaint(): Promise<void> {
+  return nextTick().then(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  )
+}
+
+/**
+ * 读取目录。
+ * quiet = true 用于「外层已有遮罩」的场景（删除/重命名/保存后刷新），避免遮罩文案被覆盖。
+ * 进入大目录时 readdir 可能要几秒，表格渲染上千行也要几百毫秒，
+ * 所以遮罩要一直挂到 DOM 渲染完成（nextTick + 双 rAF）之后再收起，否则用户会看到假死。
+ */
+async function load(dir: string, quiet = false): Promise<void> {
+  const navigating = dir !== currentPath.value
+  const label = dir === '/' ? '根目录' : dir.replace(/\/+$/, '').split('/').pop() || '/'
+  // 正在看日志时导航，先退回文件列表
+  if (logView.value.open) logView.value.open = false
+  loading.value = true
+  errMsg.value = ''
+  if (navigating) clearNotice()
+  if (!quiet) beginBlock(navigating ? `正在打开「${label}」…` : '正在刷新目录…')
+  try {
+    const res = await window.api.list(sid, dir)
+    if (!res.ok) {
+      errMsg.value = res.error
+      return
+    }
+    entries.value = res.data
+    currentPath.value = dir
+    selected.value = ''
+    checked.value = []
+    anchorIdx.value = -1
+    syncRangeBase()
+    dropDir.value = ''
+    if (!quiet) setBlockText(`正在显示 ${res.data.length} 个条目…`)
+    // 等表格真正渲染并绘制完成，遮罩在渲染期间保持显示
+    await afterPaint()
+  } finally {
+    loading.value = false
+    if (!quiet) endBlock()
+  }
+}
+
+const crumbs = computed(() => {
+  const p = currentPath.value
+  if (p === '/' || !p) return [{ name: '根目录', path: '/' }]
+  const parts = p.split('/').filter(Boolean)
+  const out: { name: string; path: string }[] = [{ name: '根目录', path: '/' }]
+  let acc = ''
+  for (const part of parts) {
+    acc += '/' + part
+    out.push({ name: part, path: acc })
+  }
+  return out
+})
+
+function up(): void {
+  if (currentPath.value === '/') return
+  const idx = currentPath.value.lastIndexOf('/')
+  void load(idx <= 0 ? '/' : currentPath.value.slice(0, idx))
+}
+
+function openEntry(e: RemoteEntry): void {
+  if (e.isDir) void load(join(currentPath.value, e.name))
+  else if (/\.txt$/i.test(e.name)) void openEditor(e)
+  else void download(e)
+}
+
+async function newFolder(): Promise<void> {
+  const name = await askText('新建文件夹，输入名称：')
+  if (!name) return
+  beginBlock('正在新建文件夹…')
+  try {
+    const res = await window.api.mkdir(sid, join(currentPath.value, name))
+    if (!res.ok) errMsg.value = res.error
+    await load(currentPath.value, true)
+  } finally {
+    endBlock()
+  }
+}
+
+async function newTxt(): Promise<void> {
+  const name = await askText('新建文本文件，输入文件名：', '新建文本文档.txt')
+  if (!name) return
+  beginBlock('正在新建文件…')
+  try {
+    const res = await window.api.createFile(sid, join(currentPath.value, name))
+    if (!res.ok) errMsg.value = res.error
+    await load(currentPath.value, true)
+  } finally {
+    endBlock()
+  }
+}
+
+/* ---------- 在线编辑 TXT ---------- */
+async function openEditor(e: RemoteEntry): Promise<void> {
+  const full = join(currentPath.value, e.name)
+  beginBlock('正在读取文件…')
+  try {
+    const res = await window.api.readText(sid, full)
+    if (!res.ok) {
+      errMsg.value = res.error
+      return
+    }
+    editor.value = {
+      open: true,
+      path: full,
+      name: e.name,
+      content: res.data.content,
+      original: res.data.content,
+      size: res.data.size,
+      utf8: res.data.utf8,
+      saving: false,
+      msg: res.data.utf8 ? '' : '该文件可能不是 UTF-8 编码，显示内容可能是乱码；保存后会以 UTF-8 写回。'
+    }
+  } finally {
+    endBlock()
+  }
+}
+
+async function saveEditor(): Promise<void> {
+  if (editor.value.saving) return
+  editor.value.saving = true
+  editor.value.msg = ''
+  beginBlock('正在保存文件…')
+  try {
+    const res = await window.api.writeText(sid, editor.value.path, editor.value.content)
+    if (!res.ok) {
+      editor.value.msg = res.error
+      return
+    }
+    editor.value.open = false
+    await load(currentPath.value, true)
+  } finally {
+    endBlock()
+    editor.value.saving = false
+  }
+}
+
+function closeEditor(): void {
+  editor.value.open = false
+}
+
+async function renameEntry(e: RemoteEntry): Promise<void> {
+  const name = await askText('重命名：', e.name)
+  if (!name || name === e.name) return
+  beginBlock('正在重命名…')
+  try {
+    const res = await window.api.rename(sid, 
+      join(currentPath.value, e.name),
+      join(currentPath.value, name)
+    )
+    if (!res.ok) errMsg.value = res.error
+    await load(currentPath.value, true)
+  } finally {
+    endBlock()
+  }
+}
+
+async function removeEntry(e: RemoteEntry): Promise<void> {
+  const tip = e.isDir
+    ? `确定删除文件夹「${e.name}」吗？\n文件夹内的全部内容会一并删除，且不可恢复。`
+    : `确定删除文件「${e.name}」吗？\n删除后不可恢复。`
+  if (!(await askConfirm(tip))) return
+  beginBlock('正在删除…')
+  try {
+    const res = await window.api.remove(sid, join(currentPath.value, e.name), e.isDir)
+    if (!res.ok) errMsg.value = res.error
+    await load(currentPath.value, true)
+  } finally {
+    endBlock()
+  }
+}
+
+/**
+ * 下载：文件走「另存为」，文件夹走「选保存位置 → 递归下载」。
+ * 下载是长任务且不修改服务器，所以不挂全屏遮罩（挡着也帮不上忙），
+ * 进度统一在底部传输面板体现；这里只负责把结果讲清楚。
+ */
+async function download(e: RemoteEntry): Promise<void> {
+  errMsg.value = ''
+  clearNotice()
+  const full = join(currentPath.value, e.name)
+
+  if (!e.isDir) {
+    const res = await window.api.downloadFile(sid, full)
+    if (!res.ok) {
+      errMsg.value = res.error
+      return
+    }
+    if (!res.data) return // 用户取消了保存框
+    showNotice(`已下载「${e.name}」到 ${res.data.localPath}`)
+    return
+  }
+
+  const first = await window.api.downloadDir(sid, full)
+  if (!first.ok) {
+    errMsg.value = first.error
+    return
+  }
+  if (!first.data) return // 取消了选择位置
+
+  if (!first.data.needConfirm) {
+    showNotice(doneDirText(e.name, first.data))
+    return
+  }
+
+  const target = first.data.target
+  const cut = Math.max(target.lastIndexOf('\\'), target.lastIndexOf('/'))
+  const parent = cut > 0 ? target.slice(0, cut) : target
+  const go = await askConfirm(
+    `本地已经有同名文件夹：\n${target}\n\n继续下载会覆盖其中的同名文件；本地多出来的文件不会被删除。`
+  )
+  if (!go) return
+
+  const second = await window.api.downloadDir(sid, full, { localDir: parent, overwrite: true })
+  if (!second.ok) {
+    errMsg.value = second.error
+    return
+  }
+  if (!second.data) return
+  showNotice(doneDirText(e.name, second.data))
+}
+
+function doneDirText(name: string, r: DownloadDirResult): string {
+  return `已下载文件夹「${name}」到 ${r.target}（${r.files} 个文件，${humanSize(r.bytes)}）`
+}
+
+/* ---------- 排序 ----------
+ * 只在前端排，不改动后端返回顺序；目录始终排在文件前面（与资源管理器的习惯一致）。
+ * 表头点击：同一列切换升降序，换列时先按升序。
+ */
+type SortKey = 'name' | 'size' | 'time'
+const sortKey = ref<SortKey>('name')
+const sortDir = ref<1 | -1>(1)
+
+/**
+ * 以 `.` 开头的隐藏文件默认不显示（服务器上 .git / .ssh / .bashrc 之类会淹没列表）。
+ * 只过滤「显示」，不动 entries 本身——多选与批量下载仍以服务器返回的真实列表为准。
+ */
+const hiddenCount = computed(
+  () => (showHidden.value ? 0 : entries.value.filter((e) => e.name.startsWith('.')).length)
+)
+
+const viewEntries = computed(() => {
+  const list = showHidden.value
+    ? entries.value.slice()
+    : entries.value.filter((e) => !e.name.startsWith('.'))
+  const dir = sortDir.value
+  const byName = sortKey.value === 'name'
+  list.sort((a, b) => {
+    // 只有按名称排序时保持「目录在前」这一文件夹习惯；
+    // 按大小 / 修改时间排序时目录也一起参与，否则整列会断成
+    // 「目录块 + 文件块」两段，时间看起来像乱序
+    if (byName && a.isDir !== b.isDir) return a.isDir ? -1 : 1
+    if (byName) return a.name.localeCompare(b.name, 'zh-CN', { numeric: true }) * dir
+    if (sortKey.value === 'size') return (a.size - b.size) * dir
+    return ((a.modifyTime || 0) - (b.modifyTime || 0)) * dir
+  })
+  return list
+})
+
+function sortBy(k: SortKey): void {
+  if (sortKey.value === k) sortDir.value = sortDir.value === 1 ? -1 : 1
+  else {
+    sortKey.value = k
+    sortDir.value = 1
+  }
+  // 顺序变了，原来的 Shift 锚点下标已经指不到同一行，重置避免连选错段
+  anchorIdx.value = -1
+  syncRangeBase()
+}
+
+const selectedEntry = computed(
+  () => entries.value.find((x) => x.name === selected.value) ?? null
+)
+
+/* ---------- 多选 / 批量下载 ---------- */
+const checkedEntries = computed(() => entries.value.filter((e) => checked.value.includes(e.name)))
+const allChecked = computed(
+  () => entries.value.length > 0 && checkedEntries.value.length === entries.value.length
+)
+
+/** Shift 连选的锚点：上一次非 Shift 点击所在行的下标，-1 表示还没点过 */
+const anchorIdx = ref(-1)
+/** Shift 连选的基准集合：非 Shift 操作结束时的勾选快照，区间在此基础上叠加 */
+let rangeBase: string[] = []
+
+function rowIndex(name: string): number {
+  return viewEntries.value.findIndex((x) => x.name === name)
+}
+
+function syncRangeBase(): void {
+  rangeBase = [...checked.value]
+}
+
+/**
+ * Shift 连选：把「锚点行 → 目标行」整段并入基准集合。
+ * 每次都从基准重算，所以往回点更近的一行会自然收起多选的部分，跟文本选择一致。
+ */
+function applyRange(target: string, anchor: number): boolean {
+  const idx = rowIndex(target)
+  if (idx < 0 || anchor < 0 || anchor >= viewEntries.value.length) return false
+  const [from, to] = anchor <= idx ? [anchor, idx] : [idx, anchor]
+  const next = new Set(rangeBase)
+  for (let i = from; i <= to; i++) next.add(viewEntries.value[i].name)
+  checked.value = viewEntries.value.filter((e) => next.has(e.name)).map((e) => e.name)
+  return true
+}
+
+function toggleCheck(name: string, shift = false): void {
+  // Shift 只用于「往前扩选」：目标行还没勾上时才做区间；
+  // 已经勾上的行，不管是否按着 Shift，点它就是取消——否则按住 Shift 期间一项也取消不掉。
+  if (shift && anchorIdx.value >= 0 && !checked.value.includes(name)) {
+    if (applyRange(name, anchorIdx.value)) {
+      selected.value = name
+      return
+    }
+  }
+  const i = checked.value.indexOf(name)
+  if (i >= 0) checked.value.splice(i, 1)
+  else checked.value.push(name)
+  // 统一按列表顺序归一化，勾选集合的顺序与视觉顺序一致，后续全选判断也不会被顺序干扰
+  checked.value = viewEntries.value.filter((e) => checked.value.includes(e.name)).map((e) => e.name)
+  anchorIdx.value = rowIndex(name)
+  selected.value = name
+  syncRangeBase()
+}
+
+function toggleAll(): void {
+  checked.value = allChecked.value ? [] : viewEntries.value.map((e) => e.name)
+  anchorIdx.value = checked.value.length > 0 ? 0 : -1
+  syncRangeBase()
+}
+
+/** 点整行：普通点只移高亮；Ctrl 切换该行；Shift 从锚点连选到这一行 */
+function onRowClick(e: RemoteEntry, ev: MouseEvent): void {
+  selected.value = e.name
+  if (ev.shiftKey && anchorIdx.value >= 0) {
+    // Shift 只负责「向前扩选」；已勾选的行点它就是取消，不能又按区间加回来
+    if (checked.value.includes(e.name)) toggleCheck(e.name)
+    else applyRange(e.name, anchorIdx.value)
+    return
+  }
+  if (ev.ctrlKey || ev.metaKey) {
+    toggleCheck(e.name)
+    return
+  }
+  anchorIdx.value = rowIndex(e.name)
+}
+
+/** 点勾选框：纯数据驱动（自绘方框，无浏览器默认行为可争） */
+function onCheckClick(e: RemoteEntry, ev: MouseEvent): void {
+  toggleCheck(e.name, ev.shiftKey)
+}
+
+/**
+ * 批量下载：只弹一次「保存到哪个文件夹」，全部条目按队列送入主进程，
+ * 由主进程控制最多 5 个并发，其余在传输面板里排队。
+ */
+async function downloadChecked(): Promise<void> {
+  const items = checkedEntries.value
+  if (items.length === 0) return
+  errMsg.value = ''
+  clearNotice()
+
+  const pick = await window.api.pickDownloadFolder()
+  if (!pick.ok) {
+    errMsg.value = pick.error
+    return
+  }
+  if (!pick.data) return
+  const dir = pick.data
+  const payload = items.map((e) => ({ path: join(currentPath.value, e.name), isDir: e.isDir }))
+
+  let run = await window.api.downloadBatch(sid, payload, dir, false)
+  if (!run.ok) {
+    errMsg.value = run.error
+    return
+  }
+  if (run.data.needConfirm) {
+    const shown = run.data.conflicts.slice(0, 6).join('、')
+    const more =
+      run.data.conflicts.length > 6 ? ` 等 ${run.data.conflicts.length} 项` : ''
+    const go = await askConfirm(
+      `本地已存在同名文件或文件夹：\n${shown}${more}\n\n继续下载会覆盖其中的同名内容；本地多出来的文件不会被删除。`
+    )
+    if (!go) return
+    run = await window.api.downloadBatch(sid, payload, dir, true)
+    if (!run.ok) {
+      errMsg.value = run.error
+      return
+    }
+  }
+
+  showNotice(
+    `已加入下载队列：${items.length} 项，最多 5 个同时下载，其余排队等待。` +
+      `进度与速度见底部「传输任务」。`
+  )
+  checked.value = []
+  anchorIdx.value = -1
+  syncRangeBase()
+}
+
+function downloadAction(): void {
+  if (checkedEntries.value.length > 0) void downloadChecked()
+  else if (selectedEntry.value) void download(selectedEntry.value)
+}
+
+/** 右键时若点在已勾选的一行上，就对整个勾选集合操作 */
+function downloadFromMenu(e: RemoteEntry): void {
+  if (checked.value.length > 1 && checked.value.includes(e.name)) void downloadChecked()
+  else void download(e)
+}
+
+const menuDownloadLabel = computed(() => {
+  const e = menu.value.entry
+  if (!e) return '下载…'
+  if (checked.value.length > 1 && checked.value.includes(e.name))
+    return `下载选中的 ${checked.value.length} 项…`
+  return e.isDir ? '下载文件夹…' : '下载…'
+})
+
+/** .pl 脚本才提供「在后台运行」 */
+function isPerlFile(e: RemoteEntry | null): boolean {
+  return !!e && !e.isDir && /\.pl$/i.test(e.name)
+}
+
+/**
+ * 后台运行弹窗。
+ * 不是每个 .pl 都有默认端口，所以端口做成可填项：
+ *   - 填了端口 + Mojolicious 方式 → `perl x.pl daemon -l http://*:9527`
+ *   - 填了端口 + 裸参数方式     → `perl x.pl 9527`
+ *   - 端口留空                   → 按脚本自己的默认端口启动
+ * 下面实时显示拼出来的命令，避免用户猜参数形态。
+ */
+const runDlg = ref({
+  open: false,
+  name: '',
+  path: '',
+  port: '',
+  mojo: true,
+  extra: '',
+  busy: false,
+  msg: ''
+})
+
+const runCommand = computed(() => {
+  const d = runDlg.value
+  const parts = ['perl', d.name]
+  const p = Number(d.port.trim())
+  if (Number.isInteger(p) && p > 0) {
+    if (d.mojo) parts.push('daemon', '-l', `http://*:${p}`)
+    else parts.push(String(p))
+  }
+  const extra = d.extra.trim()
+  if (extra) parts.push(extra)
+  return parts.join(' ')
+})
+
+function askRun(e: RemoteEntry): void {
+  runDlg.value = {
+    open: true,
+    name: e.name,
+    path: join(currentPath.value, e.name),
+    port: '',
+    mojo: true,
+    extra: '',
+    busy: false,
+    msg: ''
+  }
+}
+
+async function submitRun(): Promise<void> {
+  const d = runDlg.value
+  if (d.busy) return
+
+  const text = d.port.trim()
+  let port: number | null = null
+  if (text) {
+    const n = Number(text)
+    if (!/^\d+$/.test(text) || n < 1 || n > 65535) {
+      d.msg = '端口需为 1–65535 之间的整数'
+      return
+    }
+    port = n
+  }
+
+  d.busy = true
+  d.msg = ''
+  try {
+    const res = await window.api.perlRun(sid, d.path, { port, mojo: d.mojo, extra: d.extra.trim() })
+    if (!res.ok) {
+      d.msg = res.error
+      return
+    }
+    const r = res.data
+    if (!r.alive) {
+      d.msg =
+        `进程 ${r.pid} 启动后立即退出（脚本报错、端口被占或缺少依赖）。日志 ${r.log}\n` +
+        (r.output || '(日志为空)')
+      return
+    }
+    d.open = false
+    showNotice(
+      `已在后台启动 ${d.name}${port ? `（端口 ${port}）` : ''}，PID ${r.pid}，日志：${r.log}`
+    )
+    sideTab.value = 'perl'
+  } finally {
+    d.busy = false
+  }
+}
+
+async function uploadPaths(paths: string[], target: string): Promise<void> {
+  const list = paths.filter(Boolean)
+  if (list.length === 0) return
+  busy.value = true
+  errMsg.value = ''
+  const res = await window.api.upload(sid, list, target)
+  busy.value = false
+  if (!res.ok) errMsg.value = res.error
+  await load(currentPath.value)
+}
+
+async function uploadPicked(kind: 'file' | 'folder'): Promise<void> {
+  const res = kind === 'file' ? await window.api.pickFiles() : await window.api.pickFolders()
+  if (!res.ok) {
+    errMsg.value = res.error
+    return
+  }
+  if (res.data.length === 0) return
+  await uploadPaths(res.data, currentPath.value)
+}
+
+/**
+ * Ctrl+V：把 Windows 资源管理器里复制的文件/文件夹上传到当前目录。
+ *
+ * 剪贴板里的东西看不见，所以必须先列清楚「哪几项、传到哪、会不会覆盖」，
+ * 由用户点确认后才真正上传——粘贴是隐式动作，误触时不该直接覆盖服务器文件。
+ */
+async function pasteUpload(): Promise<void> {
+  const res = await window.api.clipboardFiles()
+  if (!res.ok) {
+    errMsg.value = res.error
+    return
+  }
+  const paths = Array.isArray(res.data) ? res.data : []
+  if (paths.length === 0) {
+    showNotice('剪贴板里没有文件或文件夹（先在资源管理器里复制，再按 Ctrl+V）')
+    return
+  }
+
+  const names = paths.map((p) => p.split(/[\\/]/).filter(Boolean).pop() || p)
+  const shown = names.slice(0, 5)
+  const target = currentPath.value
+  const exists = new Set(entries.value.map((e) => e.name))
+  const dup = names.filter((n) => exists.has(n))
+
+  const lines = [
+    `检测到剪贴板里有 ${names.length} 项，将上传到 ${target === '/' ? '根目录' : target}：`,
+    ...shown.map((n) => `　· ${n}`),
+    names.length > shown.length ? `　· 等共 ${names.length} 项` : '',
+    dup.length > 0 ? `其中 ${dup.length} 项与当前目录同名，上传后会覆盖服务器上的原文件。` : ''
+  ].filter((s) => s !== '')
+
+  const ok = await askConfirm(`${lines.join('\n')}\n\n确定上传吗？`)
+  if (!ok) return
+
+  await uploadPaths(paths, target)
+  if (!errMsg.value) showNotice(`已上传 ${names.length} 项到 ${target === '/' ? '根目录' : target}`)
+}
+
+/* ---------- 拖拽 ---------- */
+function onDragEnter(): void {
+  dragDepth++
+  dragOver.value = true
+}
+
+function onDragLeave(): void {
+  dragDepth--
+  if (dragDepth <= 0) {
+    dragDepth = 0
+    dragOver.value = false
+  }
+}
+
+function onDrop(e: DragEvent): void {
+  dragOver.value = false
+  dragDepth = 0
+  const target = dropDir.value || currentPath.value
+  dropDir.value = ''
+  const files = Array.from(e.dataTransfer?.files ?? [])
+  if (files.length === 0) return
+  const paths = files.map((f) => window.api.pathForFile(f)).filter(Boolean)
+  void uploadPaths(paths, target)
+}
+
+/* ---------- 右键菜单 ---------- */
+const menuEl = ref<HTMLElement | null>(null)
+
+function openMenu(ev: MouseEvent, e: RemoteEntry): void {
+  selected.value = e.name
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, entry: e }
+  // 菜单渲染出来才知道真实高度，之后再按视口夹取位置
+  void nextTick(clampMenu)
+}
+
+/**
+ * 把菜单夹进可视区。
+ * 原来直接用鼠标坐标定位，在窗口最下面几行右键时菜单会超出窗口底部——
+ * 因为 fixed 定位不会自动避让边界。这里按实际尺寸把 x/y 压回视口内。
+ */
+function clampMenu(): void {
+  const el = menuEl.value
+  if (!el || !menu.value.open) return
+  const pad = 6
+  const rect = el.getBoundingClientRect()
+  const maxX = Math.max(pad, window.innerWidth - rect.width - pad)
+  const maxY = Math.max(pad, window.innerHeight - rect.height - pad)
+  menu.value.x = Math.min(Math.max(pad, menu.value.x), maxX)
+  menu.value.y = Math.min(Math.max(pad, menu.value.y), maxY)
+}
+
+function closeMenu(): void {
+  menu.value.open = false
+  tools.value = false
+}
+
+/**
+ * 关闭右键菜单 / 工具下拉。
+ * 必须用捕获阶段的 pointerdown：列表行和菜单内部都有 click 处理，
+ * 一旦在冒泡阶段监听，点到行上就会被 stopPropagation 拦掉，菜单留一个空框不消失。
+ */
+function onDocPointerDown(ev: PointerEvent): void {
+  if (!menu.value.open && !tools.value) return
+  const el = ev.target as HTMLElement | null
+  if (el && (el.closest('.context-menu') || el.closest('.tool-wrap'))) return
+  closeMenu()
+}
+
+function menuDo(fn: (e: RemoteEntry) => void): void {
+  const e = menu.value.entry
+  closeMenu()
+  if (e) fn(e)
+}
+
+/* ---------- 移动 / 复制 ---------- */
+const picker = ref<{ open: boolean; mode: 'move' | 'copy'; entry: RemoteEntry | null }>({
+  open: false,
+  mode: 'move',
+  entry: null
+})
+
+function askRelocate(e: RemoteEntry, mode: 'move' | 'copy'): void {
+  errMsg.value = ''
+  clearNotice()
+  picker.value = { open: true, mode, entry: e }
+}
+
+function closePicker(): void {
+  picker.value.open = false
+}
+
+async function doRelocate(dir: string): Promise<void> {
+  const entry = picker.value.entry
+  const mode = picker.value.mode
+  picker.value.open = false
+  if (!entry) return
+  const verb = mode === 'move' ? '移动' : '复制'
+  beginBlock(`正在${verb}「${entry.name}」，文件较大时请耐心等待…`)
+  try {
+    const from = join(currentPath.value, entry.name)
+    const res =
+      mode === 'move'
+        ? await window.api.moveEntry(sid, from, dir)
+        : await window.api.copyEntry(sid, from, dir)
+    if (!res.ok) {
+      errMsg.value = res.error
+    } else {
+      showNotice(`已将「${entry.name}」${verb}到 ${res.data}`)
+    }
+    await load(currentPath.value, true)
+  } finally {
+    endBlock()
+  }
+}
+
+/* ---------- 快捷键 ---------- */
+
+/**
+ * 焦点是否落在可编辑控件里。
+ * 输入框内的 Backspace / Delete / F2 属于「编辑文字」，不能被文件的
+ * 「返回上级 / 删除 / 重命名」抢走——否则端口号填进去就删不掉了。
+ */
+function isTypingTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null
+  if (!el || typeof el.tagName !== 'string') return false
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable
+  )
+}
+
+function onKey(ev: KeyboardEvent): void {
+  // 终端视图下所有快捷键都让给终端：Delete / F2 / Ctrl+V 在 shell 里都有意义，
+  // 抢走会让用户根本没法在终端里正常输入
+  if (sideTab.value === 'term') return
+
+  // 弹窗打开时按键交给弹窗自己；只有「后台运行」用 Esc 关闭
+  if (textDlg.value.open || confirmDlg.value.open || runDlg.value.open) {
+    if (ev.key === 'Escape' && runDlg.value.open && !runDlg.value.busy) {
+      ev.preventDefault()
+      runDlg.value.open = false
+    }
+    return
+  }
+
+  // 在输入框里只放行 Esc（用于关闭浮层），其余按键一律留在控件内部
+  if (isTypingTarget(ev.target) && ev.key !== 'Escape') return
+
+  if (ev.key === 'Escape') {
+    if (picker.value.open) {
+      closePicker()
+      return
+    }
+    if (editor.value.open) closeEditor()
+    closeMenu()
+    return
+  }
+  if (editor.value.open || picker.value.open || logView.value.open) return
+
+  // Ctrl+B：收起 / 展开左侧栏（与 VS Code 同键）
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'b') {
+    ev.preventDefault()
+    sideOpen.value = !sideOpen.value
+    return
+  }
+
+  // Ctrl+V（macOS 是 Cmd+V）：把系统剪贴板里复制的文件/文件夹上传到当前目录。
+  // 只在文件列表本身有焦点时生效；输入框里的粘贴已经在上面 return 掉了。
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'v') {
+    ev.preventDefault()
+    if (blocking.value.active || busy.value) return
+    void pasteUpload()
+    return
+  }
+
+  const cur = entries.value.find((x) => x.name === selected.value)
+  if (ev.key === 'F2' && cur) {
+    ev.preventDefault()
+    void renameEntry(cur)
+  } else if (ev.key === 'Delete' && cur) {
+    ev.preventDefault()
+    void removeEntry(cur)
+  } else if (ev.key === 'Backspace') {
+    ev.preventDefault()
+    up()
+  }
+}
+
+/** 全局按键/鼠标监听：菜单要「点哪儿关哪儿」，这些必须挂在 window 上 */
+function bindGlobal(): void {
+  window.addEventListener('keydown', onKey)
+  window.addEventListener('pointerdown', onDocPointerDown, true)
+  window.addEventListener('scroll', closeMenu, true)
+  window.addEventListener('resize', closeMenu)
+  // 弹出系统对话框/切走窗口时菜单也该收起，回来不能留个空框
+  window.addEventListener('blur', closeMenu)
+}
+
+function unbindGlobal(): void {
+  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('pointerdown', onDocPointerDown, true)
+  window.removeEventListener('scroll', closeMenu, true)
+  window.removeEventListener('resize', closeMenu)
+  window.removeEventListener('blur', closeMenu)
+}
+
+/**
+ * 多标签下每个会话都有一份 FilePane，非活动的只是 display:none。
+ * 隐藏的实例如果继续监听 window 按键，后台标签也会跟着响应 Delete、F2、Ctrl+V，
+ * 所以活动状态一变就要挂上/摘下监听（addEventListener 传同一函数是幂等的）。
+ */
+watch(
+  () => props.active,
+  (on) => {
+    if (on) bindGlobal()
+    else {
+      unbindGlobal()
+      closeMenu()
+    }
+  }
+)
+
+onMounted(() => {
+  void load('/')
+  if (props.active) bindGlobal()
+})
+
+onBeforeUnmount(() => {
+  unbindGlobal()
+  // 终端随会话一起收掉：活着的 PTY 通道会随 SSH 连接断开，
+  // 滚动输出已经存进 savedRegistry，重新连上同一台还能看到
+  termStore.dispose()
+  if (ticker !== undefined) window.clearInterval(ticker)
+  if (noticeTimer !== undefined) window.clearTimeout(noticeTimer)
+})
+
+/**
+ * 给父层用：关标签 / 切走之前先问一句「编辑器里还有没保存的改动吗」。
+ * 只判断文本框内容与打开时的原文是否一致，不做更细的 diff。
+ */
+defineExpose({
+  hasUnsaved: (): boolean => editor.value.open && editor.value.content !== editor.value.original
+})
+</script>
+
+<template>
+  <div
+    class="pane"
+    :class="{
+      'side-wide': sideOpen && sideTab !== 'tree',
+      'side-xwide': sideOpen && sideTab === 'tcp',
+      'side-off': !sideOpen
+    }"
+  >
+    <aside v-show="sideOpen" class="side">
+      <div class="side-tabs">
+        <button
+          class="side-tab"
+          :class="{ active: sideTab === 'tree' }"
+          @click="setTab('tree')"
+        >
+          服务器目录
+        </button>
+        <button
+          class="side-tab"
+          :class="{ active: sideTab === 'perl' }"
+          @click="setTab('perl')"
+        >
+          Perl 后台
+        </button>
+        <button
+          class="side-tab"
+          :class="{ active: sideTab === 'tcp' }"
+          @click="setTab('tcp')"
+        >
+          传输层
+        </button>
+        <button class="side-tab" :class="{ active: sideTab === 'log' }" @click="setTab('log')">
+          操作日志
+        </button>
+        <button
+          class="side-tab"
+          :class="{ active: sideTab === 'status' }"
+          @click="setTab('status')"
+        >
+          服务器状态
+        </button>
+        <button class="side-tab" :class="{ active: sideTab === 'term' }" @click="setTab('term')">
+          终端
+        </button>
+        <button class="side-fold" title="收起左侧栏（留一条窄边，点它再展开）" @click="sideOpen = false">
+          ‹
+        </button>
+      </div>
+
+      <div v-if="sideTab === 'tree'" class="tree">
+        <TreeNode path="/" name="根目录" :depth="0" :active-path="currentPath" @navigate="load" />
+      </div>
+      <PerlPanel v-else-if="sideTab === 'perl'" />
+      <PortsPanel v-else-if="sideTab === 'tcp'" />
+      <ServerStatusPanel v-else-if="sideTab === 'status'" />
+      <LogPanel v-else-if="sideTab === 'log'" @open="openLog" />
+      <TerminalList v-else />
+    </aside>
+
+    <!-- 收起后只剩这条 16px 窄边，点它（或按 Ctrl+B）展开；不做成浮层，免得压住文件列表的复选框列 -->
+    <button v-if="!sideOpen" class="side-rail" title="展开左侧栏（Ctrl+B）" @click="sideOpen = true">
+      <span>›</span>
+    </button>
+
+    <section
+      class="main-col"
+      @dragenter.prevent="onDragEnter"
+      @dragover.prevent="dragOver = true"
+      @dragleave="onDragLeave"
+      @drop.prevent="onDrop"
+    >
+      <!-- 日志查看：覆盖在文件列表之上，只读，Ctrl+F 查找 -->
+      <LogViewer
+        v-if="logView.open && logView.file"
+        class="log-overlay"
+        :file="logView.file"
+        :dir="logView.dir"
+        @close="closeLog"
+      />
+
+      <!-- 终端视图：占满整个主区，工具栏与文件列表此时让位 -->
+      <TerminalView v-if="sideTab === 'term'" class="term-view" />
+
+      <!-- 日志查看是覆盖在文件区之上的独立视图，工具栏此时让位：
+           两者叠着显示会互相压字（工具栏 z-index 与覆盖层相同时，
+           后出现的工具栏反过来盖住日志标题栏） -->
+      <div v-if="!logView.open && sideTab !== 'term'" class="toolbar">
+        <!-- 左侧栏收起后，这条 20px 窄边在宽窗口里不显眼，工具栏再给一个入口 -->
+        <button
+          v-if="!sideOpen"
+          class="btn sm"
+          title="展开左侧栏（Ctrl+B）"
+          @click="sideOpen = true"
+        >
+          ☰
+        </button>
+        <button class="btn sm" :disabled="currentPath === '/'" @click="up">↑ 上一级</button>
+        <button class="btn sm" @click="load(currentPath)">刷新</button>
+        <button
+          class="btn sm"
+          :disabled="!selectedEntry && checkedEntries.length === 0"
+          :title="
+            checkedEntries.length > 0
+              ? `下载勾选的 ${checkedEntries.length} 项（最多 5 个同时下载）`
+              : selectedEntry
+                ? `下载「${selectedEntry.name}」${selectedEntry.isDir ? '（整个文件夹）' : ''}`
+                : '先在列表里勾选或选中文件、文件夹'
+          "
+          @click="downloadAction"
+        >
+          ⤓ 下载<template v-if="checkedEntries.length"> ({{ checkedEntries.length }})</template>
+        </button>
+
+        <div class="tool-wrap">
+          <button class="btn sm" @click.stop="tools = !tools">新建 / 上传 ▾</button>
+          <div v-if="tools" class="context-menu tool-menu" @click.stop>
+            <button @click="toolDo(newFolder)">新建文件夹</button>
+            <button @click="toolDo(newTxt)">新建 TXT 文件</button>
+            <hr />
+            <button @click="toolDo(() => uploadPicked('file'))">上传文件</button>
+            <button @click="toolDo(() => uploadPicked('folder'))">上传文件夹</button>
+            <button title="把资源管理器里复制的文件粘贴到当前目录" @click="toolDo(pasteUpload)">
+              粘贴上传（Ctrl+V）
+            </button>
+            <hr />
+            <button
+              class="menu-toggle"
+              :class="{ on: showHidden }"
+              title="显示 / 隐藏以 . 开头的隐藏文件（.git、.ssh、.bashrc 等）"
+              @click.stop="toggleHidden"
+            >
+              <span class="menu-box">{{ showHidden ? '☑' : '☐' }}</span>
+              显示隐藏文件（. 开头）
+            </button>
+          </div>
+        </div>
+
+        <div class="crumb">
+          <template v-for="(c, i) in crumbs" :key="c.path">
+            <span v-if="i > 0" class="crumb-sep">/</span>
+            <span
+              class="crumb-item"
+              :class="{ current: i === crumbs.length - 1 }"
+              @click="load(c.path)"
+              >{{ c.name }}</span
+            >
+          </template>
+        </div>
+
+        <span v-if="hiddenCount > 0" class="tool-hidden" title="这些以 . 开头的隐藏文件当前不显示，可在「新建 / 上传」菜单里勾选「显示隐藏文件」">
+          隐藏 {{ hiddenCount }} 项
+        </span>
+
+        <span v-if="busy" style="color: #2563eb; font-size: 12px">上传中…</span>
+      </div>
+
+      <div v-if="errMsg && sideTab !== 'term'" class="error-line">{{ errMsg }}</div>
+      <div v-if="sideTab !== 'term'" class="notice-slot" :class="{ open: !!notice }">
+        <div class="notice-inner">
+          <Transition name="ok-float">
+            <div v-if="notice" class="ok-line">{{ notice }}</div>
+          </Transition>
+        </div>
+      </div>
+
+      <div v-if="sideTab !== 'term'" class="table-wrap">
+        <table class="files">
+          <thead>
+            <tr>
+              <th class="col-check">
+                <span
+                  class="cb"
+                  :class="{ on: allChecked, half: checked.length > 0 && !allChecked }"
+                  role="checkbox"
+                  :aria-checked="allChecked"
+                  :title="allChecked ? '取消全选' : '全选'"
+                  tabindex="0"
+                  @click.stop="toggleAll"
+                  @dblclick.stop
+                  @keydown.space.prevent.stop="toggleAll"
+                ></span>
+              </th>
+              <th class="sortable" :style="colW.widthOf('name')" title="点击按名称排序" @click="sortBy('name')">
+                名称<span class="sort-ind" :class="{ on: sortKey === 'name' }">{{
+                  sortKey === 'name' ? (sortDir === 1 ? '↑' : '↓') : '↕'
+                }}</span>
+                <span
+                  class="col-resizer at-r"
+                  title="拖动调整列宽，双击恢复默认"
+                  @pointerdown.stop.prevent="colW.startResize('name', $event)"
+                  @dblclick.stop.prevent="colW.resetWidth('name')"
+                  @click.stop
+                />
+              </th>
+              <th
+                class="col-size sortable"
+                :style="colW.widthOf('size')"
+                title="点击按大小排序"
+                @click="sortBy('size')"
+              >
+                <span
+                  class="col-resizer at-l"
+                  title="拖动调整列宽，双击恢复默认"
+                  @pointerdown.stop.prevent="colW.startResize('name', $event)"
+                  @dblclick.stop.prevent="colW.resetWidth('name')"
+                  @click.stop
+                />
+                大小<span class="sort-ind" :class="{ on: sortKey === 'size' }">{{
+                  sortKey === 'size' ? (sortDir === 1 ? '↑' : '↓') : '↕'
+                }}</span>
+                <span
+                  class="col-resizer at-r"
+                  title="拖动调整列宽，双击恢复默认"
+                  @pointerdown.stop.prevent="colW.startResize('size', $event)"
+                  @dblclick.stop.prevent="colW.resetWidth('size')"
+                  @click.stop
+                />
+              </th>
+              <th
+                class="col-time sortable"
+                :style="colW.widthOf('time')"
+                title="点击按修改时间排序"
+                @click="sortBy('time')"
+              >
+                <span
+                  class="col-resizer at-l"
+                  title="拖动调整列宽，双击恢复默认"
+                  @pointerdown.stop.prevent="colW.startResize('size', $event)"
+                  @dblclick.stop.prevent="colW.resetWidth('size')"
+                  @click.stop
+                />
+                修改时间<span class="sort-ind" :class="{ on: sortKey === 'time' }">{{
+                  sortKey === 'time' ? (sortDir === 1 ? '↑' : '↓') : '↕'
+                }}</span>
+                <span
+                  class="col-resizer at-r"
+                  title="拖动调整列宽，双击恢复默认"
+                  @pointerdown.stop.prevent="colW.startResize('time', $event)"
+                  @dblclick.stop.prevent="colW.resetWidth('time')"
+                  @click.stop
+                />
+              </th>
+              <th class="col-rights" :style="colW.widthOf('rights')">
+                <span
+                  class="col-resizer at-l"
+                  title="拖动调整列宽，双击恢复默认"
+                  @pointerdown.stop.prevent="colW.startResize('time', $event)"
+                  @dblclick.stop.prevent="colW.resetWidth('time')"
+                  @click.stop
+                />
+                权限
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="e in viewEntries"
+              :key="e.name"
+              :class="{
+                selected: selected === e.name,
+                'drop-target': dropDir === join(currentPath, e.name)
+              }"
+              @click.stop="onRowClick(e, $event)"
+              @dblclick="openEntry(e)"
+              @contextmenu.prevent="openMenu($event, e)"
+              @dragenter.stop.prevent="dropDir = e.isDir ? join(currentPath, e.name) : currentPath"
+            >
+              <td class="col-check">
+                <span
+                  class="cb"
+                  :class="{ on: checked.includes(e.name) }"
+                  role="checkbox"
+                  :aria-checked="checked.includes(e.name)"
+                  :title="checked.includes(e.name) ? '取消勾选' : '勾选（Shift 可连选）'"
+                  tabindex="0"
+                  @click.stop="onCheckClick(e, $event)"
+                  @dblclick.stop
+                  @keydown.space.prevent.stop="toggleCheck(e.name)"
+                ></span>
+              </td>
+              <td class="name-cell">
+                <div class="name-inner">
+                  <span class="f-icon">{{ e.isDir ? '📁' : '📄' }}</span>
+                  <span class="f-name">{{ e.name }}</span>
+                </div>
+              </td>
+              <td class="col-size">{{ e.isDir ? '—' : humanSize(e.size) }}</td>
+              <td class="col-time">{{ e.modifyText }}</td>
+              <td class="col-rights">{{ e.rights }}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div v-if="loading" class="state-line">正在读取目录…</div>
+        <div v-else-if="viewEntries.length === 0" class="state-line">
+          这个目录是空的，可以直接把文件或文件夹拖进来上传。
+        </div>
+      </div>
+
+      <div v-if="dragOver" class="drop-overlay">
+        松开即上传到 {{ dropDir || currentPath }}
+      </div>
+    </section>
+
+    <!-- 右键菜单 -->
+    <div
+      v-if="menu.open"
+      ref="menuEl"
+      class="context-menu"
+      :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
+      @click.stop
+    >
+      <button v-if="menu.entry" @click="menuDo(downloadFromMenu)">
+        {{ menuDownloadLabel }}
+      </button>
+      <button v-if="isPerlFile(menu.entry)" @click="menuDo(askRun)">在后台运行…</button>
+      <hr v-if="menu.entry" />
+      <button @click="menuDo((e) => askRelocate(e, 'move'))">移动至…</button>
+      <button @click="menuDo((e) => askRelocate(e, 'copy'))">复制至…</button>
+      <hr />
+      <button @click="menuDo(renameEntry)">重命名</button>
+      <button class="danger" @click="menuDo(removeEntry)">删除</button>
+    </div>
+
+    <!-- 选择目标目录（移动 / 复制） -->
+    <DirPicker
+      :open="picker.open"
+      :mode="picker.mode"
+      :source-name="picker.entry?.name ?? ''"
+      :source-path="picker.entry ? join(currentPath, picker.entry.name) : ''"
+      :source-is-dir="!!picker.entry?.isDir"
+      :start-dir="currentPath"
+      @close="closePicker"
+      @pick="doRelocate"
+    />
+
+    <!-- 在后台运行：可指定端口 -->
+    <div v-if="runDlg.open" class="mask" style="z-index: 305">
+      <div class="modal" style="width: 470px">
+        <div class="modal-head">
+          <h2>在后台运行</h2>
+          <div class="spacer" />
+          <span class="hint">{{ runDlg.name }}</span>
+        </div>
+
+        <div class="run-body">
+          <div class="run-row">
+            <span class="run-label">端口</span>
+            <input
+              v-model="runDlg.port"
+              class="run-input"
+              type="text"
+              inputmode="numeric"
+              placeholder="留空 = 用脚本自己的默认端口"
+              @keyup.enter="submitRun"
+              @keyup.esc="runDlg.open = false"
+            />
+          </div>
+
+          <label class="run-check">
+            <input v-model="runDlg.mojo" type="checkbox" class="run-cb" />
+            <span>
+              按 Mojolicious 方式传端口（
+              <code>daemon -l http://*:端口</code>
+              ）；取消勾选则把端口号裸传给脚本
+            </span>
+          </label>
+
+          <div class="run-row">
+            <span class="run-label">其他参数</span>
+            <input
+              v-model="runDlg.extra"
+              class="run-input"
+              type="text"
+              placeholder="可留空，例如 -c config.conf"
+              @keyup.enter="submitRun"
+              @keyup.esc="runDlg.open = false"
+            />
+          </div>
+
+          <div class="run-preview" title="实际执行的命令">
+            <span class="run-preview-label">将执行</span>
+            <code>{{ runCommand }}</code>
+          </div>
+
+          <div v-if="runDlg.msg" class="run-err">{{ runDlg.msg }}</div>
+        </div>
+
+        <div class="modal-foot">
+          <span class="hint">进程脱离 SSH 会话常驻，日志写到 /tmp</span>
+          <div class="spacer" />
+          <button class="btn" :disabled="runDlg.busy" @click="runDlg.open = false">取消</button>
+          <button class="btn primary" :disabled="runDlg.busy" @click="submitRun">
+            {{ runDlg.busy ? '启动中…' : '启动' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 输入弹窗 -->
+    <div v-if="textDlg.open" class="mask" style="z-index: 300">
+      <div class="modal" style="width: 380px">
+        <div class="modal-head">
+          <h2>{{ textDlg.title }}</h2>
+        </div>
+        <div style="padding: 16px 20px">
+          <input
+            v-model="textDlg.value"
+            type="text"
+            autofocus
+            style="
+              width: 100%;
+              height: 32px;
+              border: 1px solid #cfd4da;
+              border-radius: 6px;
+              padding: 0 10px;
+              font-size: 13px;
+              font-family: inherit;
+              outline: none;
+            "
+            @keyup.enter="submitText"
+            @keyup.esc="cancelText"
+          />
+        </div>
+        <div class="modal-foot">
+          <div class="spacer" />
+          <button class="btn" @click="cancelText">取消</button>
+          <button class="btn primary" @click="submitText">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 确认弹窗 -->
+    <div v-if="confirmDlg.open" class="mask" style="z-index: 300">
+      <div class="modal" style="width: 400px">
+        <div class="modal-head">
+          <h2>请确认</h2>
+        </div>
+        <div style="padding: 18px 20px; white-space: pre-wrap; line-height: 1.8">
+          {{ confirmDlg.text }}
+        </div>
+        <div class="modal-foot">
+          <div class="spacer" />
+          <button class="btn" @click="submitConfirm(false)">取消</button>
+          <button class="btn primary" @click="submitConfirm(true)">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TXT 在线编辑 -->
+    <div v-if="editor.open" class="mask" style="z-index: 320">
+      <div class="modal editor-modal">
+        <div class="modal-head">
+          <h2>{{ editor.name }}</h2>
+          <div class="spacer" />
+          <span class="hint">{{ editor.size }} 字节</span>
+          <button class="btn ghost sm" @click="closeEditor">关闭</button>
+        </div>
+
+        <textarea
+          v-model="editor.content"
+          class="editor-area"
+          spellcheck="false"
+          :readonly="editor.saving"
+          @keydown.ctrl.s.prevent="saveEditor"
+        />
+
+        <div v-if="editor.msg" class="error-line" style="margin: 0 20px 10px">
+          {{ editor.msg }}
+        </div>
+
+        <div class="modal-foot">
+          <span class="hint">Ctrl + S 保存</span>
+          <div class="spacer" />
+          <button class="btn" @click="closeEditor">取消</button>
+          <button class="btn primary" :disabled="editor.saving" @click="saveEditor">
+            {{ editor.saving ? '保存中…' : '保存到服务器' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 远程操作进行中：全屏阻塞 -->
+    <div v-if="blocking.active" class="block-overlay">
+      <div class="block-box">
+        <div class="block-text">{{ blocking.text }}</div>
+        <div class="block-track"><i /></div>
+        <div class="block-sub">
+          已等待 {{ waited }} 秒 · 网络响应较慢时请耐心等待，不要重复操作
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

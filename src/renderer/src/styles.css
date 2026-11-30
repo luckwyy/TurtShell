@@ -1,0 +1,2511 @@
+:root {
+  --bg: #f3f4f6;
+  --panel: #ffffff;
+  --border: #e3e6ea;
+  --border-strong: #cfd4da;
+  --text: #1f2328;
+  --text-dim: #6b7280;
+  --accent: #2563eb;
+  --accent-soft: #e8f0fe;
+  --danger: #dc2626;
+  --row-h: 34px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  overflow: hidden;
+  user-select: none;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* ---------- 顶栏 ---------- */
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 46px;
+  padding: 0 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.brand {
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: 0.2px;
+}
+
+.server-badge {
+  font-size: 12px;
+  color: var(--text-dim);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+/* ---------- 服务器切换器（右上角） ---------- */
+.switcher {
+  position: relative;
+}
+
+.switch-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  max-width: 340px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #fff;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.switch-btn:hover {
+  border-color: var(--border-strong);
+}
+
+/* 未连接态。类名不能叫 .empty：那是主区域空状态容器（display:flex; flex-direction:column），
+   撞上去按钮里的 dot / 文字 / 箭头会被排成一列，30px 高装不下 → 文字行高被压成 0，胶囊里只剩空白 */
+.switch-btn.is-empty {
+  color: var(--text-dim);
+}
+
+.switch-label {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switch-host {
+  flex: none;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 11px;
+  color: #9aa3ad;
+}
+
+.caret {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.switch-menu {
+  position: absolute;
+  top: 36px;
+  right: 0;
+  z-index: 60;
+  width: 306px;
+  padding: 6px;
+  background: #fff;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(16, 24, 40, 0.14);
+}
+
+.switch-group {
+  padding: 6px 8px 4px;
+  font-size: 11px;
+  letter-spacing: 0.3px;
+  color: #9aa3ad;
+}
+
+.switch-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.switch-item:hover {
+  background: var(--accent-soft);
+}
+
+.switch-item.current {
+  background: #f2f6fd;
+}
+
+.switch-item.danger {
+  color: var(--danger);
+}
+
+.switch-item.danger:hover {
+  background: #fdecec;
+}
+
+.si-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.si-host {
+  flex: none;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 11px;
+  color: #9aa3ad;
+}
+
+.si-tag {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--accent);
+}
+
+.switch-sep {
+  height: 1px;
+  margin: 5px 6px;
+  background: var(--border);
+}
+
+.switch-empty {
+  padding: 8px;
+  font-size: 12px;
+  color: #9aa3ad;
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #c3c8d2;
+}
+
+.dot.on {
+  background: #22c55e;
+}
+
+/* ---------- 标签栏（多会话） ---------- */
+.tabbar {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 34px;
+  padding: 0 8px;
+  background: #eceef2;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tabbar::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  max-width: 220px;
+  margin: 4px 0;
+  padding: 0 7px 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.tab:hover {
+  background: #e3e6ec;
+}
+
+.tab.active {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-x {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  color: #9aa3ad;
+}
+
+.tab-x:hover {
+  background: #dfe3e9;
+  color: var(--danger);
+}
+
+.tab-new {
+  flex: none;
+  width: 28px;
+  margin: 4px 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 15px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.tab-new:hover {
+  background: #e3e6ec;
+  color: var(--text);
+}
+
+/* 传输面板里标注这一条属于哪台服务器 */
+.transfer-src {
+  flex: none;
+  max-width: 120px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #eef1f5;
+  font-size: 11px;
+  color: #6b7280;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* ---------- 按钮 ---------- */
+.btn {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.12s, border-color 0.12s;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  background: #f6f8fa;
+  border-color: #b8bfc7;
+}
+
+.btn:active {
+  background: #eef1f4;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.btn.primary:hover {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+}
+
+.btn.ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.btn.ghost:hover {
+  background: #f1f3f5;
+}
+
+.btn.sm {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+/* ---------- 主体 ---------- */
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* 空状态只在主体区里生效。以前是无前缀的 .empty，任何组件随手写 class="empty"
+   都会被这条 flex 布局规则劫持（0.4.0 的服务器切换胶囊就栽在这里） */
+.body > .empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--text-dim);
+}
+
+.body > .empty p {
+  margin: 0;
+  font-size: 13px;
+}
+
+/* ---------- 双栏 ---------- */
+.pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  /* 330px：五个侧栏标签要在一行内放下，见文件末尾「左栏标签页」一节 */
+  grid-template-columns: 330px 1fr;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.tree {
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  overflow: auto;
+  min-height: 0;
+  padding: 6px 4px 20px;
+}
+
+.tree-title {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  padding: 6px 10px 8px;
+  letter-spacing: 0.4px;
+}
+
+.tree-node {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding-right: 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tree-node:hover {
+  background: #f2f4f7;
+}
+
+.tree-node.active {
+  background: var(--accent-soft);
+  color: #1d4ed8;
+}
+
+.tree-caret {
+  width: 14px;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: 10px;
+  flex: none;
+}
+
+.tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+}
+
+/* ---------- 右侧列表 ---------- */
+.main-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+  position: relative;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+  flex-wrap: nowrap;
+  overflow: visible;
+  position: relative;
+  z-index: 30;
+}
+
+.tool-wrap {
+  position: relative;
+}
+
+/* 工具栏右侧：被隐藏的隐藏文件数量 */
+.tool-hidden {
+  font-size: 11.5px;
+  color: #9aa3ad;
+  cursor: help;
+}
+
+/* 用双类提高权重：.context-menu 的 position:fixed 定义在后面，单类会被它覆盖 */
+.context-menu.tool-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 80;
+}
+
+.crumb {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  margin-left: 6px;
+}
+
+.crumb-item {
+  padding: 3px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crumb-item:hover {
+  background: #f1f3f5;
+  color: var(--text);
+}
+
+.crumb-item.current {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.crumb-sep {
+  color: #c1c7ce;
+  flex: none;
+}
+
+.table-wrap {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+
+table.files {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+table.files thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #fafbfc;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 0 10px;
+  height: 30px;
+  cursor: default;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+/* 表头文字也要像单元格一样裁掉：列被拖到比表头文字还窄时，
+   溢出的文字会把滚动容器撑出一条横向滚动条（.table-wrap 是 overflow: auto）。
+   热区现在都在 th 内部（at-r 贴右边缘、at-l 贴左边缘），不会被这条裁剪切掉。 */
+table.files thead th,
+table.perl-table th {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 可排序表头：名称 / 大小 / 修改时间 */
+table.files thead th.sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+table.files thead th.sortable:hover {
+  color: #2563eb;
+}
+
+.sort-ind {
+  margin-left: 3px;
+  font-size: 9px;
+  color: #c6ccd4;
+}
+
+.sort-ind.on {
+  color: #2563eb;
+}
+
+table.files tbody tr {
+  height: var(--row-h);
+  cursor: default;
+}
+
+table.files tbody tr:hover {
+  background: #f7f9fb;
+}
+
+table.files tbody tr.selected {
+  background: var(--accent-soft);
+}
+
+table.files tbody tr.drop-target {
+  background: #dcecff;
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+
+table.files td {
+  padding: 0 10px;
+  border-bottom: 1px solid #f1f3f5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+td.name-cell {
+  padding: 0 10px;
+}
+
+.name-inner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.f-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.f-icon {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  font-size: 13px;
+}
+
+.col-check {
+  width: 36px;
+  padding: 0 0 0 10px !important;
+  text-align: center;
+}
+
+/* 自绘勾选框：状态完全由数据驱动，避免原生 checkbox 的默认翻转与渲染时序打架 */
+.cb {
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  border: 1px solid #c2cad6;
+  border-radius: 3.5px;
+  background: #fff;
+  vertical-align: middle;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+/* 点击热区放大到 27px，不用瞄准小方块 */
+.cb::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+.cb:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.cb:focus-visible {
+  outline: 2px solid rgba(37, 99, 235, 0.45);
+  outline-offset: 2px;
+}
+
+.cb.on,
+.cb.half {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.cb.on::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1.5px;
+  width: 5px;
+  height: 9px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.cb.half::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 6px;
+  width: 7px;
+  height: 2px;
+  background: #fff;
+  border-radius: 1px;
+}
+
+/* 大小列与其它列一样**左对齐**。
+   右对齐时数字贴死列的右边缘，拖动左边界时右边缘不动、数字也就纹丝不动，
+   看着像「这一列的列宽没生效」；其它列都是左对齐、内容跟着左边界一起走，
+   只有大小列不跟，反而显得坏了一列。宽度完全由列宽拖动接管，这里不再写死 */
+.col-size {
+  color: var(--text-dim);
+}
+
+.col-time {
+  color: var(--text-dim);
+}
+
+.col-rights {
+  width: 104px;
+  color: #9aa3ad;
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 列宽被拖窄时，大小 / 时间也走省略号，避免压字 */
+td.col-size,
+td.col-time {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 表头列宽拖动 ----------
+ * 热区必须留在「自己这一列的内部」才有用：
+ * th 是 position: sticky（z-index: 2），每个 th 各自是一个层叠上下文，
+ * 后一列的表头会整块盖住前一列伸出去的部分。之前把热区放在边界外侧
+ * （right: -14px），伸出去的 9px 全被右边一列压住，鼠标永远命中不到，
+ * 看起来就是「列宽拖不动」。
+ *
+ * 现在每个列边界左右各一个热区：左列右边缘的 at-r、右列左边缘的 at-l，
+ * 都在自己的表头里，谁也盖不住谁，合起来是一条以边界为中心的可拖带。 */
+.col-resizer {
+  position: absolute;
+  top: 0;
+  width: 7px;
+  height: 100%;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.col-resizer.at-r {
+  right: 0;
+}
+
+.col-resizer.at-l {
+  left: 0;
+}
+
+/* 列边界提示线：**默认就画出来**，让「哪里能拖」一眼可见；
+   鼠标移到边界上或正在拖动时变蓝加醒。
+   at-r 的线贴左列右边缘、at-l 的线贴右列左边缘，两条都在自己表头内部，
+   合起来正好是以边界为中心的一条细线（早先默认 transparent、只在悬停时现身，
+   用户根本不知道哪里有可拖的边界） */
+.col-resizer::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: #d5dae0;
+  transition: background 0.12s ease;
+}
+
+.col-resizer.at-r::after {
+  right: 0;
+}
+
+.col-resizer.at-l::after {
+  left: 0;
+}
+
+.col-resizer:hover::after {
+  background: var(--accent);
+}
+
+/* 拖动期间两条半线同时点亮，边界处不会出现「半截灰半截蓝」 */
+body.col-resizing .col-resizer::after {
+  background: var(--accent);
+}
+
+/* 拖动期间整页用 col-resize 光标并禁止选中文字，避免甩出蓝色选区 */
+body.col-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.state-line {
+  padding: 16px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
+.error-line {
+  margin: 8px 10px;
+  padding: 9px 11px;
+  border: 1px solid #f3c9c9;
+  background: #fdf2f2;
+  color: #9b1c1c;
+  border-radius: 6px;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+/* 拖拽遮罩 */
+.drop-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(37, 99, 235, 0.08);
+  border: 2px dashed var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #1d4ed8;
+  font-size: 15px;
+  font-weight: 600;
+  pointer-events: none;
+  z-index: 20;
+  border-radius: 4px;
+}
+
+/* ---------- 右键菜单 ---------- */
+.context-menu {
+  position: fixed;
+  z-index: 100;
+  min-width: 170px;
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  padding: 5px;
+}
+
+.context-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  border-radius: 5px;
+  font-size: 12.5px;
+  font-family: inherit;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.context-menu button:hover {
+  background: var(--accent-soft);
+  color: #1d4ed8;
+}
+
+/* 禁用态：比如终端里没有选中文本时的「复制」 */
+.context-menu button:disabled {
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.context-menu button:disabled:hover {
+  background: transparent;
+  color: var(--text-dim);
+}
+
+/* 带勾选框的菜单项（显示隐藏文件） */
+.context-menu button.menu-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  /* 菜单只有 170px 宽，这一项文字长，必须不换行（换行会被拆成两行） */
+  white-space: nowrap;
+}
+
+.context-menu .menu-box {
+  flex: none;
+  width: 13px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-dim);
+}
+
+.context-menu button.menu-toggle.on .menu-box {
+  color: var(--accent);
+}
+
+.context-menu button.danger:hover {
+  background: #fdf2f2;
+  color: var(--danger);
+}
+
+.context-menu hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 4px 2px;
+}
+
+/* ---------- 传输面板 ---------- */
+.transfer-panel {
+  flex: none;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.transfer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.transfer-head b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.transfer-list {
+  max-height: 168px;
+  overflow: auto;
+  padding: 0 12px 10px;
+}
+
+.transfer-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  font-size: 12px;
+}
+
+.transfer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-name.link {
+  cursor: pointer;
+}
+
+.transfer-name.link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.transfer-files {
+  flex: none;
+  width: 76px;
+  text-align: right;
+  font-size: 11.5px;
+  color: #6b7280;
+}
+
+.transfer-bar {
+  width: 180px;
+  height: 6px;
+  background: #edf0f3;
+  border-radius: 999px;
+  overflow: hidden;
+  flex: none;
+}
+
+.transfer-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s linear;
+}
+
+.transfer-bar > i.done {
+  background: #16a34a;
+}
+
+.transfer-bar > i.error {
+  background: var(--danger);
+}
+
+.transfer-pct {
+  width: 46px;
+  text-align: right;
+  color: var(--text-dim);
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfer-err {
+  color: var(--danger);
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 连接弹窗 ---------- */
+.mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+}
+
+.modal {
+  width: 720px;
+  max-width: calc(100vw - 60px);
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.3);
+  overflow: hidden;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.modal-body {
+  display: grid;
+  grid-template-columns: 216px 1fr;
+  min-height: 300px;
+}
+
+.saved-col {
+  border-right: 1px solid var(--border);
+  padding: 10px 8px;
+  background: #fafbfc;
+  overflow: auto;
+  max-height: 380px;
+}
+
+.saved-col h3 {
+  margin: 4px 8px 8px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  font-weight: 500;
+}
+
+/* 已保存连接的操作提示：单击填入、双击直连——不写出来没人会去双击 */
+.saved-tip {
+  margin: -4px 8px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  opacity: 0.85;
+}
+
+.saved-item {
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  margin-bottom: 3px;
+}
+
+.saved-item:hover {
+  background: #eef1f5;
+}
+
+.saved-item.active {
+  background: var(--accent-soft);
+}
+
+.saved-item .s-label {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saved-item .s-host {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+.saved-empty {
+  padding: 6px 10px;
+  color: #9aa3ad;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.form-col {
+  padding: 16px 20px 18px;
+  overflow: auto;
+  max-height: 380px;
+}
+
+.field {
+  margin-bottom: 12px;
+}
+
+.field label {
+  display: block;
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 5px;
+}
+
+.field input[type='text'],
+.field input[type='password'],
+.field input[type='number'] {
+  width: 100%;
+  height: 32px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-family: inherit;
+  color: var(--text);
+  outline: none;
+  background: #fff;
+}
+
+.field input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.row2 {
+  display: grid;
+  grid-template-columns: 1fr 132px;
+  gap: 10px;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.modal-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.hint {
+  font-size: 11.5px;
+  color: #9aa3ad;
+  line-height: 1.6;
+}
+
+/* ---------- 已保存连接：主机行 + 红色删除 ---------- */
+.s-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.s-row .s-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.del-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid #e04b4b;
+  background: #dc2626;
+  color: #fff;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.del-btn:hover {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
+
+/* ---------- 传输速度 ---------- */
+.transfer-speed {
+  width: 92px;
+  text-align: right;
+  color: #2563eb;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 操作阻塞遮罩 ---------- */
+.block-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  background: rgba(245, 247, 250, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(1.5px);
+  cursor: wait;
+}
+
+.block-box {
+  width: 340px;
+  padding: 22px 24px 18px;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22);
+  text-align: center;
+}
+
+.block-text {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+
+.block-track {
+  height: 6px;
+  border-radius: 999px;
+  background: #eef1f5;
+  overflow: hidden;
+  position: relative;
+}
+
+.block-track > i {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 34%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #60a5fa, #2563eb);
+  animation: block-slide 1.05s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes block-slide {
+  0% {
+    left: -34%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+.block-sub {
+  margin-top: 11px;
+  font-size: 11.5px;
+  color: #8b95a1;
+}
+
+/* ---------- TXT 编辑器 ---------- */
+.editor-modal {
+  width: 820px;
+  max-width: calc(100vw - 80px);
+  display: flex;
+  flex-direction: column;
+}
+
+.editor-modal .modal-head {
+  gap: 10px;
+}
+
+.editor-modal .modal-head h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-area {
+  width: 100%;
+  height: 430px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 14px 18px;
+  font-family: Consolas, 'Cascadia Mono', 'Courier New', monospace;
+  font-size: 13px;
+  line-height: 1.75;
+  resize: none;
+  outline: none;
+  color: var(--text);
+  background: #fcfcfd;
+  user-select: text;
+  tab-size: 4;
+}
+
+.editor-area:read-only {
+  color: #6b7280;
+}
+
+/* ---------- 左栏标签页（服务器目录 / Perl 后台 / 服务器状态） ----------
+   默认 330px：五个标签（服务器目录 / Perl 后台 / TCP 运行 / 操作日志 / 服务器状态）
+   在 252px 下放不下，要么折行要么滚动，都会看不到「服务器状态」。
+   实测 330px 内容宽 328，五个标签 + 收起按钮合计约 322，留 6px 余量给加粗的活动标签。 */
+.pane.side-wide {
+  grid-template-columns: 470px 1fr;
+}
+
+/* 传输层是七列表格（多了协议列），470px 会把「用户」「协议」挤成省略号；
+   用百分比上限，宽窗口下多给一些，窄窗口下也不至于把文件区压没 */
+.pane.side-xwide {
+  grid-template-columns: minmax(520px, 44%) 1fr;
+}
+
+/* 收起后只留 20px 细边：够放下一个看得清的箭头，又不至于挡住复选框列。
+   用占位列而不是浮层——浮层会压在文件列表上，第一列复选框就点不到了 */
+.pane.side-off {
+  grid-template-columns: 20px 1fr;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+
+.side .tree {
+  border-right: 0;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 六个标签（目录 / Perl / 传输层 / 日志 / 状态 / 终端）排成 3 列两行。
+   原来五个标签靠 flex + overflow-x:auto 横滚，加到六个后横滚条很难看，
+   改成网格后不用滚动，标签永远看得见。
+
+   收起按钮（‹）单独占第一行最右一列：它只有 18px 宽，
+   挤进标签网格会让某个标签被压扁，不如给它留一列。 */
+.side-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) 18px;
+  align-items: stretch;
+  gap: 1px 2px;
+  padding: 5px 4px 0;
+  background: #f7f8fa;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.side-tab {
+  height: 27px;
+  border: 0;
+  background: transparent;
+  border-radius: 5px 5px 0 0;
+  font-family: inherit;
+  font-size: 11px;
+  padding: 0 2px;
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.side-tab:hover {
+  color: var(--text);
+  background: #eef1f5;
+}
+
+.side-tab.active {
+  background: var(--panel);
+  color: #1d4ed8;
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* 收起按钮：占第一行最右一列，纵向跨两行 */
+.side-fold {
+  grid-column: 4;
+  grid-row: 1 / span 2;
+  align-self: start;
+  width: 100%;
+  height: 27px;
+  border: 0;
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  color: #9aa3ad;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.side-fold:hover {
+  background: #e4e7ec;
+  color: var(--text);
+}
+
+/* 收起后的窄边：整条可点，中间一个 ›。
+   底色要比白色文件区深一档，否则 16px 里那个箭头几乎看不见 */
+.side-rail {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: #e9edf3;
+  color: #374151;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+}
+
+.side-rail:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* ---------- Perl 后台面板 ---------- */
+.perl-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.perl-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.perl-count {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.perl-time {
+  font-size: 11px;
+  color: #9aa3ad;
+}
+
+.perl-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+table.perl-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 11.5px;
+}
+
+table.perl-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 28px;
+  padding: 0 6px;
+  text-align: left;
+  font-weight: 500;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  background: #fafbfc;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+table.perl-table td {
+  height: 30px;
+  padding: 0 6px;
+  border-bottom: 1px solid #f1f3f5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+table.perl-table tbody tr:hover {
+  background: #f7f9fc;
+}
+
+table.perl-table .col-port {
+  width: 78px;
+}
+
+table.perl-table .col-daemon {
+  width: 40px;
+  text-align: center;
+}
+
+table.perl-table .col-up {
+  width: 78px;
+}
+
+/* 文件名拆成主体 + 后缀：列宽不足时只省略主体，.pl / .cgi 后缀始终显示在末尾 */
+.perl-name {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.perl-base {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perl-ext {
+  flex: none;
+  color: var(--text-dim);
+}
+
+.pid-chip {
+  flex: none;
+  font-size: 10px;
+  color: #8b95a1;
+  background: #f1f3f5;
+  border-radius: 8px;
+  padding: 0 5px;
+  margin-left: 5px;
+}
+
+/* 父子进程配对标记：子进程蓝、父进程灰，语义与 TCP 面板的「×N」一致 */
+.parent-chip {
+  flex: none;
+  font-size: 9.5px;
+  color: #5f6b78;
+  background: #e9edf2;
+  border-radius: 8px;
+  padding: 0 4px;
+  margin-left: 4px;
+  cursor: help;
+}
+
+.daemon-badge {
+  display: inline-block;
+  min-width: 26px;
+  padding: 1px 6px;
+  border-radius: 9px;
+  font-size: 10.5px;
+  text-align: center;
+}
+
+.daemon-badge.on {
+  color: #0f7b3f;
+  background: #e8f6ee;
+}
+
+.daemon-badge.off {
+  color: #8b95a1;
+  background: #f3f4f6;
+}
+
+.ok-line {
+  margin: 8px 10px;
+  padding: 9px 11px;
+  border: 1px solid #bfe3cd;
+  background: #f0fbf4;
+  color: #12683a;
+  border-radius: 6px;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+/* 提示条进出：从右侧浮入、向右浮出；高度同步收放，下面内容不会被顶得跳一下 */
+.notice-slot {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.notice-slot.open {
+  grid-template-rows: 1fr;
+}
+
+.notice-inner {
+  display: flow-root;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ok-line {
+  transform-origin: right center;
+  will-change: transform, opacity;
+}
+
+.ok-float-enter-active {
+  transition:
+    opacity 0.2s ease-out,
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ok-float-leave-active {
+  transition:
+    opacity 0.22s ease-in,
+    transform 0.28s cubic-bezier(0.4, 0, 1, 1);
+}
+
+.ok-float-enter-from {
+  opacity: 0;
+  transform: translateX(34px) scale(0.97);
+}
+
+.ok-float-leave-to {
+  opacity: 0;
+  transform: translateX(56px) scale(0.98);
+}
+
+.btn.danger-solid {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.btn.danger-solid:hover {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
+
+
+
+/* ---------- Perl 诊断面板 ---------- */
+.diag-wrap {
+  padding: 10px 16px;
+  min-height: 120px;
+  max-height: 58vh;
+  overflow: auto;
+}
+
+.diag-pre {
+  margin: 0;
+  font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #1f2328;
+  background: #fafbfc;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+/* ---------- 目录选择（移动 / 复制） ---------- */
+.picker-modal {
+  display: flex;
+  flex-direction: column;
+  width: 560px;
+  max-width: 92vw;
+  max-height: 76vh;
+}
+
+.picker-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.picker-crumb {
+  flex: 1;
+  min-width: 0;
+  margin-left: 4px;
+  overflow: hidden;
+}
+
+.picker-body {
+  flex: 1;
+  min-height: 180px;
+  overflow: auto;
+  padding: 6px 10px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.picker-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.picker-row:hover {
+  background: #f4f7fb;
+}
+
+.picker-row.picked {
+  background: var(--accent-soft);
+  color: #1d4ed8;
+}
+
+.picker-target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 6px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.picker-target code {
+  font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-size: 11.5px;
+  color: #1f2328;
+  background: #f4f6f8;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 传输层端口面板（TCP + UDP） ---------- */
+/* 同一 socket 被多个进程持有时端口/协议列用 rowspan 合并，故顶部对齐。
+   列宽由 useColResize 以内联 style 控制，这里只管对齐与超出处理 */
+table.perl-table .col-tport,
+table.perl-table .col-tproto {
+  vertical-align: top;
+  padding-top: 7px;
+}
+
+/* 只裁单元格，不能连 th 一起裁——否则伸出列边界的拖拽热区会被切掉 */
+table.perl-table td.col-tproc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tfile {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11px;
+  color: #4a5563;
+}
+
+.tfile-unknown {
+  color: #b3bac3;
+}
+
+.share-chip {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 7px;
+  font-size: 9.5px;
+  color: #7b5c17;
+  background: #fbf1d8;
+  cursor: help;
+}
+
+.share-branch {
+  margin-right: 3px;
+  color: #c2c8d0;
+}
+
+.child-chip {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 3px;
+  border-radius: 6px;
+  font-size: 9.5px;
+  color: #4a6d8c;
+  background: #e9f1f8;
+  cursor: help;
+}
+
+table.perl-table tbody tr.share-row td {
+  border-bottom-color: #f1f3f5;
+  color: var(--text-dim);
+}
+
+table.perl-table tbody tr.group-end td {
+  border-bottom-color: #e3e7ec;
+}
+
+.ports-legend {
+  flex: none;
+  padding: 5px 8px;
+  border-top: 1px solid var(--border);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #9aa3ad;
+}
+
+.ports-legend .share-chip {
+  margin: 0 2px;
+}
+
+.ports-hint {
+  flex: none;
+  margin: 6px 8px;
+  padding: 6px 9px;
+  border: 1px solid #f2e2c0;
+  background: #fffbf0;
+  color: #8a6100;
+  border-radius: 5px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.ports-foot {
+  flex: none;
+  padding: 5px 8px;
+  border-top: 1px solid var(--border);
+  font-size: 10.5px;
+  color: #9aa3ad;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 服务器状态面板（内存 / CPU / 存储） ---------- */
+.status-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px 14px;
+  gap: 10px;
+}
+
+.status-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.status-every {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.status-select {
+  height: 24px;
+  margin: 0 3px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #fff;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.status-time {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: #9aa3ad;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.status-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px 8px;
+  background: #fff;
+}
+
+.sc-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sc-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sc-name small {
+  margin-left: 4px;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 11px;
+  font-weight: 400;
+  color: #9aa3ad;
+}
+
+.sc-pct {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.sc-bar {
+  height: 6px;
+  margin: 7px 0 6px;
+  border-radius: 3px;
+  background: #eef0f4;
+  overflow: hidden;
+}
+
+.sc-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.3s ease;
+}
+
+.sc-foot {
+  font-size: 11px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-foot b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.status-err {
+  flex: none;
+  padding: 6px 8px;
+  border: 1px solid #f7cccc;
+  border-radius: 6px;
+  background: #fdecec;
+  font-size: 11.5px;
+  color: var(--danger);
+  line-height: 1.45;
+}
+
+.status-tip {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: #9aa3ad;
+}
+
+/* ---------- 服务器操作日志 ---------- */
+table.perl-table.log-table .col-lname {
+  width: 100px;
+}
+
+table.perl-table.log-table .col-lstart {
+  width: 96px;
+}
+
+table.perl-table.log-table .col-llines {
+  width: 46px;
+  text-align: right;
+}
+
+/* 文件路径列：显示 …/文件名，完整绝对路径放 title，右侧一个复制按钮 */
+table.perl-table.log-table .col-lpath {
+  width: 152px;
+}
+
+.lpath-text {
+  display: inline-block;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11px;
+  color: #4a5563;
+}
+
+.lpath-copy {
+  margin-left: 4px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 16px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+table.perl-table tbody tr:hover .lpath-copy,
+.lpath-copy.done {
+  opacity: 1;
+}
+
+.lpath-copy:hover {
+  border-color: var(--border-strong);
+  color: var(--accent);
+}
+
+.lpath-copy.done {
+  border-color: #b7d3f7;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+table.perl-table.log-table .col-lsize {
+  width: 58px;
+  text-align: right;
+}
+
+table.perl-table tbody tr.picked {
+  background: var(--accent-soft);
+}
+
+.log-uuid {
+  font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-size: 11px;
+  letter-spacing: 0.2px;
+}
+
+.log-chip {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 7px;
+  font-size: 9.5px;
+  line-height: 15px;
+  color: #1d4ed8;
+  background: var(--accent-soft);
+}
+
+/* 覆盖在文件列表之上的只读查看器。
+ * z-index 必须高于 .toolbar（30）：工具栏也是 z-index: 30 的定位元素，
+ * 同层级时后出现的那个赢，日志打开后标题栏就会被工具栏压住、两排字叠在一起。 */
+.log-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: var(--panel);
+}
+
+.log-viewer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.log-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.log-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.log-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 10px;
+  color: #6b7280;
+  background: #eef1f5;
+}
+
+.log-meta {
+  font-size: 11.5px;
+  color: #9aa3ad;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.log-find {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: #fafbfc;
+}
+
+.log-find input {
+  flex: 1;
+  min-width: 120px;
+  max-width: 380px;
+  height: 27px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+  background: #fff;
+}
+
+.log-find input:focus {
+  border-color: var(--accent);
+}
+
+.log-find-count {
+  min-width: 78px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  text-align: center;
+}
+
+.log-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.log-pre {
+  margin: 0;
+  padding: 10px 14px 40px;
+  font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  color: #1f2328;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  user-select: text;
+  cursor: text;
+}
+
+.log-pre mark {
+  background: #fde68a;
+  color: #7c2d12;
+  padding: 0;
+  border-radius: 2px;
+}
+
+/* ---------- 底部状态栏（右下角版本号） ---------- */
+.statusbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 24px;
+  padding: 0 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-dim);
+  user-select: none;
+}
+
+.status-left {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.status-ver {
+  font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-size: 11px;
+  letter-spacing: 0.3px;
+  color: var(--text-dim);
+  cursor: default;
+}
+
+/* ---------- 「在后台运行」弹窗 ---------- */
+.run-body {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.run-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.run-label {
+  flex: none;
+  width: 62px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.run-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+  background: #fff;
+  color: inherit;
+}
+
+.run-input:focus {
+  border-color: #2563eb;
+}
+
+.run-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding-left: 72px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+
+.run-cb {
+  margin-top: 3px;
+  flex: none;
+}
+
+.run-check code,
+.run-preview code {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11.5px;
+  background: #f1f3f5;
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.run-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px dashed #d8dee6;
+  border-radius: 6px;
+  background: #f7f9fc;
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.run-preview-label {
+  flex: none;
+  font-size: 11px;
+  color: #9aa3ad;
+}
+
+.run-preview code {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  color: #334155;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.run-err {
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid #f5c2c2;
+  border-radius: 6px;
+  background: #fdecec;
+  color: #a32d2d;
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+/* ---------- 终端 ---------- */
+/* 左侧是终端列表，右侧主区是终端本体。列表项与标签栏同风格，
+   但多一个状态点区分「活着」和「已断开（连接断了，历史还在）」。 */
+
+.term-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--panel);
+}
+
+.term-list-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.tl-title {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tl-add {
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tl-add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.tl-empty {
+  padding: 14px 10px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--text-dim);
+}
+
+.tl-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+  border-left: 2px solid transparent;
+}
+
+.tl-item:hover {
+  background: #f2f5f9;
+}
+
+.tl-item.on {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+  font-weight: 600;
+}
+
+.tl-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+}
+
+/* 已断开：灰点 + 斜杠感，鼠标移上去给提示 */
+.tl-item.dead .tl-dot {
+  background: #9aa3ad;
+}
+
+.tl-item.dead .tl-name {
+  color: var(--text-dim);
+  font-weight: 400;
+}
+
+.tl-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-menu {
+  position: fixed;
+  z-index: 500;
+}
+
+/* 右侧终端本体 */
+.term-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: #1b1e24;
+}
+
+.term-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #22262e;
+  border-bottom: 1px solid #333842;
+  flex: none;
+}
+
+.tv-title {
+  flex: 1;
+  font-size: 12px;
+  color: #d7dae0;
+  font-weight: 600;
+}
+
+.term-tools {
+  display: flex;
+  gap: 6px;
+}
+
+.term-tools .btn.sm {
+  background: #2c313a;
+  border-color: #3b414d;
+  color: #c3c8d0;
+}
+
+.term-tools .btn.sm:hover {
+  background: #363c47;
+  color: #fff;
+}
+
+/* 终端右键菜单：终端区是深色的，菜单沿用全局浅色样式即可，
+   但要保证浮在最上层（.context-menu 基础 z-index 只有 100） */
+.context-menu.term-menu {
+  z-index: 500;
+}
+
+.term-host {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 4px 2px 4px 6px;
+}
+
+/* 每个终端一个独立容器：切换时只改 display，不销毁实例，
+   这样切回来还是同一个会话、同一段滚动记录 */
+.term-screen {
+  width: 100%;
+  height: 100%;
+}
+
+.term-screen .xterm {
+  height: 100%;
+}
+
+/*
+ * 光标外观交给 xterm 自带的样式（xterm.css 里已定义），这里不覆盖。
+ *
+ * 之前自己写了一套 .xterm-cursor-bar 的覆盖规则，结果因为光标元素是
+ * absolute 定位且没有高度约束，被拉成一条贯穿整列的竖线。
+ * xterm 的主题色通过 theme.cursor 传（见 terminal-store.ts），
+ * 样式由它自己算出来最可靠。
+ */

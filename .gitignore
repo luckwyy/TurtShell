@@ -1,0 +1,34 @@
+# 依赖与构建产物
+node_modules/
+out/
+release/
+dist-out*/
+dist/
+*.tsbuildinfo
+
+# harness 的构建产物与截图
+harness-dist/
+
+# 临时目录（调试脚本、探针、截图都放这儿）
+.tmp/
+
+# 本地日志与探针输出
+*.log
+pc.log
+ph.log
+tr.log
+tabs.log
+side.log
+term.log
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# 本地私有配置（不要提交）
+*.local
+.env
+.env.*
