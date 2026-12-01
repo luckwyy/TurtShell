@@ -2,7 +2,7 @@
  * 终端功能验收（0.5.0）
  *
  * 走真实连接流程（App 模式），覆盖：
- * ① 左侧标签页有「终端」这一项，六个标签排成 3 列两行不溢出
+ * ① 左侧标签页有「终端」这一项，七个标签按 3 列排布（3 行）且不横向溢出
  * ② 点「终端」后左侧出现终端列表（带 ＋），右侧主区出现终端本体
  * ③ 点 ＋ 多次，列表多个终端；点不同项，右侧切换到对应终端（实例不销毁）
  * ④ 右键列表项弹出菜单，可关闭该终端
@@ -18,13 +18,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const OUT = path.join(__dirname, '..', 'harness-dist', 'shots')
 
 async function shoot(win, name) {
-  await win.webContents.executeJavaScript(
-    'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))'
-  )
-  const img = await win.webContents.capturePage()
-  fs.mkdirSync(OUT, { recursive: true })
-  fs.writeFileSync(path.join(OUT, name + '.png'), img.toPNG())
-  console.log('shot -> ' + name)
+  // 截图只是留证据，不该影响判定：窗口被遮挡时 capturePage 会抛
+  // 「Render frame was disposed」，以前这个异常会中断整个异步流程，
+  // 结果连 ALL OK / FAILED 都打印不出来，看着像用例挂了
+  try {
+    await win.webContents.executeJavaScript(
+      'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))'
+    )
+    const img = await win.webContents.capturePage()
+    fs.mkdirSync(OUT, { recursive: true })
+    fs.writeFileSync(path.join(OUT, name + '.png'), img.toPNG())
+    console.log('shot -> ' + name)
+  } catch (e) {
+    console.log('shot skipped: ' + e.message)
+  }
 }
 
 const SCRIPT = `(async () => {
@@ -120,7 +127,9 @@ app.whenReady().then(async () => {
     width: 1280,
     height: 820,
     show: true,
-    webPreferences: { contextIsolation: false, nodeIntegration: true }
+    // 关掉后台节流：窗口被挡住时 Chromium 会降帧甚至不产帧，
+    // 截图与 xterm 绘制都靠帧驱动，不产帧会偶发「Render frame was disposed」
+    webPreferences: { contextIsolation: false, nodeIntegration: true, backgroundThrottling: false }
   })
   const base =
     'file:///' +
@@ -140,9 +149,9 @@ app.whenReady().then(async () => {
 
   const ok =
     out.connected &&
-    out.tabCount === 6 &&
+    out.tabCount === 7 &&
     out.tabLabels.includes('终端') &&
-    out.tabRows === 2 &&
+    out.tabRows === 3 &&
     out.tabOverflow === false &&
     out.hasTermTab &&
     out.listExists &&

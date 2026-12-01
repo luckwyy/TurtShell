@@ -1,5 +1,6 @@
 import type { RemoteShell } from './remote-exec'
 import { fmtEtime, posixBasename, posixDirname, q } from './util'
+import { collectSockets } from './net'
 
 export interface PerlProcess {
   pid: number
@@ -7,10 +8,20 @@ export interface PerlProcess {
   ppid: number
   /** 脚本文件名（不是脚本时显示命令首段） */
   file: string
+  /** 运行文件的绝对路径（能读到 cwd 时补全）；读不到时退回 file */
+  path: string
+  /** 进程名：脚本名优先，其次可执行文件名 */
+  proc: string
   /** 完整命令行，行内提示用 */
   cmd: string
   /** 监听端口，多个用逗号分隔；读不到权限时为 '-' */
   ports: string
+  /** 监听协议，与 ports 一一对应（TCP / TCP6 / UDP / UDP6）；没有端口时为 '-' */
+  proto: string
+  /** 监听地址，与 ports 一一对应；没有端口时为 '-' */
+  addr: string
+  /** 运行账号；读不到为 '-' */
+  user: string
   /** 无控制终端（TTY 为 ?）= 后台常驻 */
   daemon: boolean
   /** 已运行时长，中文短格式 */
@@ -210,63 +221,13 @@ async function readPerlPidsByExe(shell: RemoteShell): Promise<Set<number>> {
   return pids
 }
 
-/** 从 ss / netstat 输出里建 pid → 端口 映射 */
-function parsePortOutput(out: string): Map<number, string[]> {
-  const map = new Map<number, string[]>()
-  const push = (pid: number, port: string): void => {
-    if (!pid || port === '0') return
-    const arr = map.get(pid) ?? []
-    if (!arr.includes(port)) arr.push(port)
-    map.set(pid, arr)
-  }
-
-  for (const raw of out.split('\n')) {
-    const line = raw.trim()
-    if (!line) continue
-    const t = line.split(/\s+/)
-    // LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=901,fd=3))
-    // tcp 0 0 0.0.0.0:8080 0.0.0.0:* LISTEN 1234/perl
-    const addrIdx = t.findIndex((x, i) => i >= 2 && /:\d+$/.test(x))
-    if (addrIdx < 0) continue
-    const port = (t[addrIdx].match(/:(\d+)$/) || [])[1]
-    if (!port) continue
-
-    const pids = Array.from(line.matchAll(/pid=(\d+)/g)).map((m) => Number(m[1]))
-    if (pids.length > 0) {
-      for (const p of pids) push(p, port)
-      continue
-    }
-    // netstat 形态：最后一列是 1234/perl
-    const last = t[t.length - 1] || ''
-    const nm = last.match(/^(\d+)\//)
-    if (nm) push(Number(nm[1]), port)
-  }
-  return map
-}
-
-async function readPorts(shell: RemoteShell): Promise<Map<number, string[]>> {
-  const r = await shell.exec('ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null')
-  const map = parsePortOutput(r.stdout)
-  if (map.size > 0) return map
-
-  // ss 拿不到进程归属（非 root 常见）时用 lsof 再试一次
-  const l = await shell.exec('lsof -Pan -iTCP -sTCP:LISTEN 2>/dev/null')
-  const map2 = new Map<number, string[]>()
-  for (const raw of l.stdout.split('\n')) {
-    const t = raw.trim().split(/\s+/)
-    if (t.length < 9 || t[0] === 'COMMAND') continue
-    const pid = Number(t[1])
-    const name = t[8] || ''
-    const port = (name.match(/:(\d+)$/) || [])[1]
-    if (!Number.isInteger(pid) || !port) continue
-    const arr = map2.get(pid) ?? []
-    if (!arr.includes(port)) arr.push(port)
-    map2.set(pid, arr)
-  }
-  return map2
-}
-
-/** 列出当前所有 perl 进程，附带端口、常驻状态、运行时长 */
+/**
+ * 列出当前所有 perl 进程，附带端口、协议、监听地址、运行账号、常驻状态、运行时长。
+ *
+ * 「端口」这一组字段和传输层面板走的是**同一个采集函数**（net.ts 的 collectSockets）：
+ * 两个面板字段要求完全一致，各采一次容易采出差异（一边显示 TCP、另一边空着），
+ * 而且白白多跑一遍 ss。
+ */
 export async function listPerl(shell: RemoteShell): Promise<PerlProcess[]> {
   const { rows } = await readProcesses(shell)
   const targets: { raw: ScanRow; script: string }[] = []
@@ -286,24 +247,67 @@ export async function listPerl(shell: RemoteShell): Promise<PerlProcess[]> {
 
   if (targets.length === 0) return []
 
-  const ports = await readPorts(shell)
+  const { raw: sockets } = await collectSockets(shell)
+  const cwds = await readCwds(
+    shell,
+    targets.map((t) => t.raw.pid)
+  )
 
   return targets
     .map(({ raw, script }) => {
       const file = script ? posixBasename(script) : '(无脚本参数)'
-      const list = ports.get(raw.pid) ?? []
+      const own = sockets.filter((s) => s.pid === raw.pid)
+      // 端口/协议/地址三列同序，用户横向对照就能看出哪一行对应哪个 socket
+      const ports = own.map((s) => String(s.port))
+      const protos = own.map((s) => s.proto)
+      const addrs = own.map((s) => s.addr)
+      const cwd = cwds.get(raw.pid) ?? ''
+      const path = script
+        ? script.startsWith('/')
+          ? script
+          : cwd
+            ? `${cwd.replace(/\/$/, '')}/${script}`
+            : script
+        : file
       return {
         pid: raw.pid,
         ppid: raw.ppid,
         file,
+        path,
+        proc: file,
         cmd: raw.args,
-        ports: list.length > 0 ? list.join(', ') : '-',
+        ports: ports.length > 0 ? ports.join(', ') : '-',
+        proto: protos.length > 0 ? protos.join(', ') : '-',
+        addr: addrs.length > 0 ? addrs.join(', ') : '-',
+        user: raw.user || '-',
         daemon: raw.tty === '?' || raw.tty === '??',
         uptime: fmtEtime(raw.etime),
         tty: raw.tty
       }
     })
     .sort((a, b) => a.pid - b.pid)
+}
+
+/** 批量读 /proc/<pid>/cwd，用来把相对路径的脚本补成绝对路径 */
+async function readCwds(shell: RemoteShell, pids: number[]): Promise<Map<number, string>> {
+  const map = new Map<number, string>()
+  const list = [...new Set(pids.filter((p) => p > 0))]
+  for (let i = 0; i < list.length; i += 60) {
+    const chunk = list.slice(i, i + 60)
+    const cmd =
+      `for p in ${chunk.join(' ')}; do ` +
+      `printf '%s\\t%s\\n' "$p" "$(readlink /proc/$p/cwd 2>/dev/null)"; done`
+    const r = await shell.exec(cmd, 12000).catch(() => null)
+    if (!r) continue
+    for (const raw of r.stdout.split('\n')) {
+      const parts = raw.replace(/\r$/, '').split('\t')
+      if (parts.length < 2) continue
+      const pid = Number(parts[0])
+      if (!Number.isInteger(pid) || pid <= 0) continue
+      map.set(pid, parts[1] ?? '')
+    }
+  }
+  return map
 }
 
 /**
@@ -366,111 +370,6 @@ export async function runPerl(
   const tail = await shell.exec(`tail -c 1500 ${q(log)} 2>/dev/null`, 8000)
 
   return { pid, log, alive, output: tail.stdout.trim() }
-}
-
-/* ---------------- 结束进程 ---------------- */
-
-export interface KillResult {
-  /** 根进程是否已结束 */
-  ok: boolean
-  /** 实际结束的进程号（含子孙进程） */
-  killed: number[]
-  /** 其中的子孙进程号（不含根进程） */
-  children: number[]
-  /** 仍然存活的进程号 */
-  survivors: number[]
-}
-
-/** 读取全量 pid → 子进程列表，用来还原一棵进程树 */
-async function readChildMap(shell: RemoteShell): Promise<Map<number, number[]>> {
-  const map = new Map<number, number[]>()
-  const r = await shell.exec('ps -eo pid=,ppid= 2>/dev/null', 15000).catch(() => null)
-  if (!r || !r.stdout.trim()) return map
-  for (const raw of r.stdout.split('\n')) {
-    const t = raw.trim().split(/\s+/)
-    if (t.length < 2) continue
-    const pid = Number(t[0])
-    const ppid = Number(t[1])
-    if (!Number.isInteger(pid) || !Number.isInteger(ppid) || pid <= 0) continue
-    const list = map.get(ppid)
-    if (list) list.push(pid)
-    else map.set(ppid, [pid])
-  }
-  return map
-}
-
-/** 后序遍历：子孙先入列、根最后，保证先处理子进程再处理父进程 */
-function subtreeOf(map: Map<number, number[]>, root: number): number[] {
-  const out: number[] = []
-  const seen = new Set<number>()
-  const walk = (p: number): void => {
-    if (seen.has(p)) return
-    seen.add(p)
-    for (const c of map.get(p) ?? []) walk(c)
-    out.push(p)
-  }
-  walk(root)
-  return out
-}
-
-/** 过滤出真正还活着的 pid（kill -0 只探测存在性，不发信号） */
-async function alivePids(shell: RemoteShell, pids: number[]): Promise<number[]> {
-  const out: number[] = []
-  // 进程树很大时分批，避免拼出超长命令行
-  for (let i = 0; i < pids.length; i += 100) {
-    const chunk = pids.slice(i, i + 100)
-    const r = await shell
-      .exec(`for p in ${chunk.join(' ')}; do kill -0 "$p" 2>/dev/null && echo "$p"; done`, 15000)
-      .catch(() => null)
-    if (!r) {
-      out.push(...chunk)
-      continue
-    }
-    for (const s of r.stdout.split('\n')) {
-      const n = Number(s.trim())
-      if (Number.isInteger(n) && n > 0) out.push(n)
-    }
-  }
-  return out
-}
-
-/**
- * 结束进程，连同它 fork 出来的子孙进程一起。
- *
- * 只杀根进程会留下子进程继续持有父进程传下来的监听 socket，
- * 表现为「进程列表里没了、端口却还被占着」，再启动就报端口冲突。
- * 所以先按 pid→ppid 还原整棵树，从叶子往上一起处理：
- * 先 TERM 给一次优雅退出的机会，仍未退出的再 KILL。
- */
-export async function killPerl(shell: RemoteShell, pid: number): Promise<KillResult> {
-  if (!Number.isInteger(pid) || pid <= 1) throw new Error('进程号不合法')
-
-  // 累积「曾经属于这棵树」的进程：父进程一死，子进程会被 init 收养（ppid 变成 1），
-  // 只看当前树会漏掉它们，所以按轮次不断并入已知集合
-  const known = new Set<number>([pid])
-  const touched = new Set<number>()
-
-  for (const sig of ['-TERM', '-KILL']) {
-    // 每一轮都重新读进程树：被 TERM 的父进程可能刚又派生了新的子进程
-    const map = await readChildMap(shell)
-    for (const p of [...known]) {
-      for (const c of subtreeOf(map, p)) known.add(c)
-    }
-
-    const targets = await alivePids(shell, [...known])
-    if (targets.length === 0) break
-    for (const p of targets) touched.add(p)
-    await shell.exec(`kill ${sig} ${targets.join(' ')} 2>/dev/null; sleep 0.8; echo ok`, 20000)
-  }
-
-  const survivors = (await alivePids(shell, [...known])).sort((a, b) => a - b)
-  const killed = [...touched].filter((p) => !survivors.includes(p)).sort((a, b) => a - b)
-  return {
-    ok: !survivors.includes(pid),
-    killed,
-    children: killed.filter((p) => p !== pid),
-    survivors
-  }
 }
 
 /* ---------------- 诊断 ---------------- */

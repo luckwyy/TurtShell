@@ -25,13 +25,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const OUT = path.join(__dirname, '..', 'harness-dist', 'shots')
 
 async function shoot(win, name) {
-  await win.webContents.executeJavaScript(
-    'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))'
-  )
-  const img = await win.webContents.capturePage()
-  fs.mkdirSync(OUT, { recursive: true })
-  fs.writeFileSync(path.join(OUT, name + '.png'), img.toPNG())
-  console.log('shot -> ' + name)
+  // 截图只是留证据，不该影响判定：窗口被遮挡时 capturePage 会抛
+  // 「Render frame was disposed」，以前这个异常会中断整个异步流程，
+  // 结果连 ALL OK / FAILED 都打印不出来，看着像用例挂了
+  try {
+    await win.webContents.executeJavaScript(
+      'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))'
+    )
+    const img = await win.webContents.capturePage()
+    fs.mkdirSync(OUT, { recursive: true })
+    fs.writeFileSync(path.join(OUT, name + '.png'), img.toPNG())
+    console.log('shot -> ' + name)
+  } catch (e) {
+    console.log('shot skipped: ' + e.message)
+  }
 }
 
 const SCRIPT = `(async () => {
@@ -125,7 +132,9 @@ app.whenReady().then(async () => {
     width: 1280,
     height: 820,
     show: true,
-    webPreferences: { contextIsolation: false, nodeIntegration: true }
+    // 关掉后台节流：窗口被挡住时 Chromium 会降帧甚至不产帧，
+    // 截图与 xterm 绘制都靠帧驱动，不产帧会偶发「Render frame was disposed」
+    webPreferences: { contextIsolation: false, nodeIntegration: true, backgroundThrottling: false }
   })
   const base =
     'file:///' +

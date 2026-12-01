@@ -270,6 +270,29 @@ export function createTerminalStore(
     return it
   }
 
+  /**
+   * 等一帧再干活，但带定时器兜底。
+   *
+   * 为什么必须等一帧：`fit()` 要读容器真实尺寸，而刚 append 出来的元素
+   * 还没参与布局，clientWidth 是 0，算出来的 cols/rows 会是兜底值，
+   * 服务端按错误的宽度收行，行编辑会全乱。
+   *
+   * 为什么还要定时器兜底：窗口被最小化 / 被别的窗口挡住时浏览器不产帧，
+   * rAF 可能长时间不触发。开终端的动作不能因此一直挂着 ——
+   * 那样用户点「＋」会毫无反应，连 shell 都不会去建。
+   * 兜底跑的时候尺寸可能还没量准，但 ResizeObserver 之后会纠正。
+   */
+  function afterLayout(fn: () => void): void {
+    let done = false
+    const go = (): void => {
+      if (done) return
+      done = true
+      fn()
+    }
+    requestAnimationFrame(go)
+    setTimeout(go, 120)
+  }
+
   /** 为一个条目建立活着的终端并连上服务器 */
   function connect(entry: TermEntry): void {
     const it = createLive(entry)
@@ -278,7 +301,7 @@ export function createTerminalStore(
     // 先显示出来再算尺寸：隐藏元素的 clientWidth 是 0，
     // 那样报给服务端的 cols/rows 会是兜底值，行编辑会全乱
     applyVisibility()
-    requestAnimationFrame(() => {
+    afterLayout(() => {
       fitAndTell(entry.id)
       const size = sizeOf(it)
       void window.api.termOpen(sid, entry.id, size).then((res) => {
@@ -331,7 +354,7 @@ export function createTerminalStore(
       if (next) {
         const e = live.get(next.id)
         if (e) {
-          requestAnimationFrame(() => {
+          afterLayout(() => {
             fitAndTell(next.id)
             e.term.focus()
           })
@@ -360,7 +383,7 @@ export function createTerminalStore(
     }
     const it = live.get(id)
     if (it) {
-      requestAnimationFrame(() => {
+      afterLayout(() => {
         fitAndTell(id)
         it.term.focus()
       })
@@ -492,8 +515,42 @@ export function createTerminalStore(
     entries,
     activeId,
     hasSelection,
+    /**
+     * 把终端容器指到新的 .term-host 上。
+     *
+     * 不能只换 host 引用就完事：TerminalView 是 `v-if="sideTab === 'term'"`
+     * 挂上来的，切到别的功能标签（服务器目录 / Perl 后台 / …）时那个容器会被
+     * 销毁，切回来是**另一个**新元素。已经建好的 xterm 实例挂在旧容器里，
+     * 跟着旧容器一起脱离了文档 —— 只改引用的话新容器是空的，
+     * 表现就是「切回来整个终端一片空白」。
+     *
+     * 所以这里要把活着的终端逐个搬进新容器，并按新尺寸重排一遍。
+     * 搬家而不是重建，是为了保住实例本身：滚动记录、运行中的命令、
+     * 服务端那条 PTY 都还在。
+     */
     mount(el) {
+      if (host === el) return
+      const first = host === null
       host = el
+      for (const it of live.values()) el.appendChild(it.el)
+      applyVisibility()
+      // 首次挂载时终端还没建出来（或已由 connect 自己 append），不必重排
+      if (first) return
+      const id = activeId.value
+      const it = live.get(id)
+      if (!it) return
+      afterLayout(() => {
+        try {
+          it.fit.fit()
+        } catch {
+          /* 容器还没量出尺寸时忽略，尺寸就绪后有 ResizeObserver 兜底 */
+        }
+        // 换过 DOM 父节点之后渲染层尺寸信息是旧的，强制重绘一遍，
+        // 否则文字会按旧宽度排（窄了被截断、宽了留白）
+        it.term.refresh(0, it.term.rows - 1)
+        it.term.scrollToBottom()
+        void window.api.termResize(sid, id, sizeOf(it))
+      })
     },
     open,
     close,

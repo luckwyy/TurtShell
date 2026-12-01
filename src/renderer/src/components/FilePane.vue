@@ -17,9 +17,19 @@ import DirPicker from './DirPicker.vue'
 import ServerStatusPanel from './ServerStatusPanel.vue'
 import TerminalList from './TerminalList.vue'
 import TerminalView from './TerminalView.vue'
-import { humanSize, type DownloadDirResult, type OpLogFile, type RemoteEntry } from '../types'
+import ClosedProcsPanel from './ClosedProcsPanel.vue'
+import {
+  humanSize,
+  type ClosedProc,
+  type DownloadDirResult,
+  type OpLogFile,
+  type RemoteEntry,
+  type TextEncoding,
+  type TextEol
+} from '../types'
 import { useColResize } from '../composables/use-col-resize'
 import { ActiveKey, SidKey, showHidden, sideOpen } from '../session'
+import { createDirSync, DirSyncKey } from '../dir-sync'
 import { createTerminalStore, TerminalKey } from '../terminal-store'
 
 /**
@@ -31,6 +41,16 @@ import { createTerminalStore, TerminalKey } from '../terminal-store'
 const props = defineProps<{ sid: string; active: boolean; serverKey: string }>()
 const sid = props.sid
 provide(SidKey, sid)
+
+/**
+ * 左侧目录树与右侧列表的同步表。
+ *
+ * 右侧在本目录里增删改了东西，就 bump 一下，
+ * 左侧那个目录的树节点 watch 到版本号变了，自己重新拉一次内容。
+ * 没有这一步，两边就是各读各的缓存，同一个目录看到的内容对不上。
+ */
+const dirSync = createDirSync()
+provide(DirSyncKey, dirSync)
 
 /**
  * 终端状态：左侧列表 + 右侧显示，两边共享同一个 store。
@@ -96,7 +116,7 @@ const tools = ref(false)
  * 「终端」这一项比较特殊：左侧显示的是终端**列表**，
  * 终端本体显示在右侧主区（和文件列表同一块地方）。
  */
-type SideTab = 'tree' | 'perl' | 'tcp' | 'log' | 'status' | 'term'
+type SideTab = 'tree' | 'perl' | 'tcp' | 'log' | 'status' | 'closed' | 'term'
 const sideTab = ref<SideTab>('tree')
 
 /** 右侧的日志查看器（只读）。打开时占据文件列表的位置 */
@@ -128,7 +148,9 @@ const editor = ref({
   /** 打开时的原文，用来判断「有未保存改动」——切换/关闭标签前要拦一下 */
   original: '',
   size: 0,
-  utf8: true,
+  /** 打开时探测到的编码与换行风格，保存时按原样写回 */
+  encoding: 'utf-8' as TextEncoding,
+  eol: 'lf' as TextEol,
   saving: false,
   msg: ''
 })
@@ -252,6 +274,9 @@ function afterPaint(): Promise<void> {
  * quiet = true 用于「外层已有遮罩」的场景（删除/重命名/保存后刷新），避免遮罩文案被覆盖。
  * 进入大目录时 readdir 可能要几秒，表格渲染上千行也要几百毫秒，
  * 所以遮罩要一直挂到 DOM 渲染完成（nextTick + 双 rAF）之后再收起，否则用户会看到假死。
+ *
+ * 读完顺手 bump 一下这个目录的版本号：左侧目录树里对应的那一节点
+ * watch 着它，变了就重新拉一次，两边看到的内容就不会对不上。
  */
 async function load(dir: string, quiet = false): Promise<void> {
   const navigating = dir !== currentPath.value
@@ -275,6 +300,8 @@ async function load(dir: string, quiet = false): Promise<void> {
     anchorIdx.value = -1
     syncRangeBase()
     dropDir.value = ''
+    // 右侧刚拿到这个目录的最新内容，左侧那棵树也得跟上
+    dirSync.bump(dir)
     if (!quiet) setBlockText(`正在显示 ${res.data.length} 个条目…`)
     // 等表格真正渲染并绘制完成，遮罩在渲染期间保持显示
     await afterPaint()
@@ -303,11 +330,37 @@ function up(): void {
   void load(idx <= 0 ? '/' : currentPath.value.slice(0, idx))
 }
 
+/**
+ * 双击一行。
+ *
+ * 文件夹进去；文件**先判断是不是文本**——是就打开编辑器，不是（二进制 / 太大）
+ * 就退回下载。不按扩展名判断：.conf / .ini / .env / .sh 都是文本，
+ * 硬编码扩展名必然漏，用户会遇到「这个文件明明能看却打不开」。
+ */
 function openEntry(e: RemoteEntry): void {
-  if (e.isDir) void load(join(currentPath.value, e.name))
-  else if (/\.txt$/i.test(e.name)) void openEditor(e)
-  else void download(e)
+  if (e.isDir) {
+    void load(join(currentPath.value, e.name))
+    return
+  }
+  void openOrDownload(e)
 }
+
+/**
+ * 双击文件：是文本就编辑，不是就下载。
+ *
+ * 「改为下载」这句话必须在 download() **之后**说：download 开头会 clearNotice()
+ * （它自己要说「已下载到 …」），先说会被立刻清掉，用户双击一个 .zip
+ * 会看到「什么都没发生，只是弹了个保存框」，不知道是设计如此还是出错了。
+ */
+async function openOrDownload(e: RemoteEntry): Promise<void> {
+  const r = await openEditor(e)
+  if (r !== 'binary') return
+  await download(e)
+  showNotice(`「${e.name}」${binaryReason.value}，已改为下载`)
+}
+
+/** 上一步判定为非文本的原因，用来拼提示语 */
+const binaryReason = ref('不是文本文件')
 
 async function newFolder(): Promise<void> {
   const name = await askText('新建文件夹，输入名称：')
@@ -335,29 +388,69 @@ async function newTxt(): Promise<void> {
   }
 }
 
-/* ---------- 在线编辑 TXT ---------- */
-async function openEditor(e: RemoteEntry): Promise<void> {
+/* ---------- 在线编辑文本 ---------- */
+
+/**
+ * 打开文件编辑。
+ *
+ * 主进程读出来顺便做三件事：判断是不是文本、认出编码、认出换行风格。
+ * 不是文本就**改为下载**——用户双击一个 .zip 期待的本来就是拿到文件，
+ * 而不是一个「无法编辑」的报错。
+ */
+/** 打开结果：'opened' 打开了；'binary' 不是文本（调用方去下载）；'failed' 读失败 */
+type OpenResult = 'opened' | 'binary' | 'failed'
+
+async function openEditor(e: RemoteEntry): Promise<OpenResult> {
   const full = join(currentPath.value, e.name)
   beginBlock('正在读取文件…')
+  let res: Awaited<ReturnType<typeof window.api.openText>>
   try {
-    const res = await window.api.readText(sid, full)
-    if (!res.ok) {
-      errMsg.value = res.error
-      return
-    }
-    editor.value = {
-      open: true,
-      path: full,
-      name: e.name,
-      content: res.data.content,
-      original: res.data.content,
-      size: res.data.size,
-      utf8: res.data.utf8,
-      saving: false,
-      msg: res.data.utf8 ? '' : '该文件可能不是 UTF-8 编码，显示内容可能是乱码；保存后会以 UTF-8 写回。'
-    }
+    res = await window.api.openText(sid, full)
   } finally {
     endBlock()
+  }
+  if (!res.ok) {
+    errMsg.value = res.error
+    return 'failed'
+  }
+  const d = res.data
+  if (!d.text) {
+    // 二进制或超过编辑上限：交给调用方去下载
+    binaryReason.value = d.reason ?? '不是文本文件'
+    return 'binary'
+  }
+
+  editor.value = {
+    open: true,
+    path: full,
+    name: e.name,
+    content: d.content,
+    original: d.content,
+    size: d.size,
+    encoding: d.encoding,
+    eol: d.eol,
+    saving: false,
+    msg:
+      d.encoding === 'utf-8' && d.eol === 'lf'
+        ? ''
+        : `该文件原编码为 ${encodingName(d.encoding)}、换行 ${
+            d.eol === 'crlf' ? 'CRLF' : 'LF'
+          }，保存时会按原样写回，不会改变文件格式。`
+  }
+  return 'opened'
+}
+
+/** 编码的显示名 */
+function encodingName(enc: TextEncoding): string {
+  switch (enc) {
+    case 'utf-8-bom':
+      return 'UTF-8（带 BOM）'
+    case 'gb18030':
+      return 'GB18030 / GBK'
+    case 'latin1':
+      return 'Latin-1'
+    default:
+      return 'UTF-8'
   }
 }
 
@@ -367,7 +460,10 @@ async function saveEditor(): Promise<void> {
   editor.value.msg = ''
   beginBlock('正在保存文件…')
   try {
-    const res = await window.api.writeText(sid, editor.value.path, editor.value.content)
+    const res = await window.api.writeText(sid, editor.value.path, editor.value.content, {
+      encoding: editor.value.encoding,
+      eol: editor.value.eol
+    })
     if (!res.ok) {
       editor.value.msg = res.error
       return
@@ -887,41 +983,141 @@ function menuDo(fn: (e: RemoteEntry) => void): void {
   if (e) fn(e)
 }
 
-/* ---------- 移动 / 复制 ---------- */
-const picker = ref<{ open: boolean; mode: 'move' | 'copy'; entry: RemoteEntry | null }>({
+/* ---------- 删除 / 移动 / 复制（支持多选） ---------- */
+
+const picker = ref<{ open: boolean; mode: 'move' | 'copy'; entries: RemoteEntry[] }>({
   open: false,
   mode: 'move',
-  entry: null
+  entries: []
 })
 
-function askRelocate(e: RemoteEntry, mode: 'move' | 'copy'): void {
+/** 目录选择器要的源信息 */
+const pickerSources = computed(() =>
+  picker.value.entries.map((e) => ({
+    path: join(currentPath.value, e.name),
+    name: e.name,
+    isDir: e.isDir
+  }))
+)
+
+/** 只有一条时不弹空选择器，直接提示 */
+function askRelocate(entries: RemoteEntry[], mode: 'move' | 'copy'): void {
   errMsg.value = ''
   clearNotice()
-  picker.value = { open: true, mode, entry: e }
+  if (entries.length === 0) return
+  picker.value = { open: true, mode, entries }
 }
 
 function closePicker(): void {
   picker.value.open = false
 }
 
+/**
+ * 执行移动 / 复制。
+ *
+ * 一批里可能有单个失败（权限、同名冲突），不能因为第一个失败就整批放弃：
+ * 逐条做、把失败的收集起来最后一起报，成功的那些照常生效。
+ */
 async function doRelocate(dir: string): Promise<void> {
-  const entry = picker.value.entry
+  const entries = picker.value.entries
   const mode = picker.value.mode
   picker.value.open = false
-  if (!entry) return
+  if (entries.length === 0) return
+
   const verb = mode === 'move' ? '移动' : '复制'
-  beginBlock(`正在${verb}「${entry.name}」，文件较大时请耐心等待…`)
+  const one = entries.length === 1
+  beginBlock(
+    one
+      ? `正在${verb}「${entries[0].name}」，文件较大时请耐心等待…`
+      : `正在${verb} ${entries.length} 个项目，文件较大时请耐心等待…`
+  )
+  const failed: string[] = []
   try {
-    const from = join(currentPath.value, entry.name)
-    const res =
-      mode === 'move'
-        ? await window.api.moveEntry(sid, from, dir)
-        : await window.api.copyEntry(sid, from, dir)
-    if (!res.ok) {
-      errMsg.value = res.error
-    } else {
-      showNotice(`已将「${entry.name}」${verb}到 ${res.data}`)
+    for (const e of entries) {
+      const from = join(currentPath.value, e.name)
+      const res =
+        mode === 'move'
+          ? await window.api.moveEntry(sid, from, dir)
+          : await window.api.copyEntry(sid, from, dir)
+      if (!res.ok) failed.push(`${e.name}：${res.error}`)
     }
+    if (failed.length > 0) {
+      errMsg.value = `${failed.length} 项${verb}失败：\n${failed.slice(0, 5).join('\n')}${
+        failed.length > 5 ? '\n…' : ''
+      }`
+    }
+    if (failed.length < entries.length) {
+      showNotice(
+        one
+          ? `已将「${entries[0].name}」${verb}到 ${dir}`
+          : `已将 ${entries.length - failed.length} 个项目${verb}到 ${dir}`
+      )
+      // 目标目录也多了一项，两边的树都要跟着更新
+      dirSync.bump(dir)
+    }
+    await load(currentPath.value, true)
+  } finally {
+    endBlock()
+  }
+}
+
+/** 当前要操作的对象：优先勾选的多项，其次单击选中的那一行 */
+const targets = computed<RemoteEntry[]>(() => {
+  if (checkedEntries.value.length > 0) return checkedEntries.value
+  return selectedEntry.value ? [selectedEntry.value] : []
+})
+
+/** 工具栏三个按钮共用：没东西可操作就置灰 */
+const noTarget = computed(() => targets.value.length === 0)
+
+/** 按钮上的数量后缀 */
+const targetCount = computed(() =>
+  targets.value.length > 1 ? ` (${targets.value.length})` : ''
+)
+
+/**
+ * 批量删除。
+ *
+ * 二次确认要说清「删几个、删的是什么」——一次删掉十几个文件是不可逆的，
+ * 只写「确定删除吗」等于没提示。
+ */
+async function deleteChecked(): Promise<void> {
+  const items = targets.value
+  if (items.length === 0) return
+  errMsg.value = ''
+  clearNotice()
+
+  const dirs = items.filter((e) => e.isDir)
+  const head =
+    items.length === 1
+      ? items[0].isDir
+        ? `确定删除文件夹「${items[0].name}」吗？\n文件夹内的全部内容会一并删除，且不可恢复。`
+        : `确定删除文件「${items[0].name}」吗？\n删除后不可恢复。`
+      : `确定删除这 ${items.length} 项吗？${
+          dirs.length > 0 ? `\n其中 ${dirs.length} 个是文件夹，里面的内容会一并删除。` : ''
+        }\n删除后不可恢复。`
+  const preview = items.slice(0, 6).map((e) => `${e.isDir ? '📁' : '📄'} ${e.name}`).join('\n')
+  const more = items.length > 6 ? `\n…共 ${items.length} 项` : ''
+  if (!(await askConfirm(`${head}\n\n${preview}${more}`))) return
+
+  beginBlock(items.length > 1 ? `正在删除 ${items.length} 项…` : '正在删除…')
+  const failed: string[] = []
+  try {
+    for (const e of items) {
+      const res = await window.api.remove(sid, join(currentPath.value, e.name), e.isDir)
+      if (!res.ok) failed.push(`${e.name}：${res.error}`)
+    }
+    if (failed.length > 0) {
+      errMsg.value = `${failed.length} 项删除失败：\n${failed.slice(0, 5).join('\n')}`
+    }
+    if (failed.length < items.length) {
+      showNotice(
+        items.length === 1
+          ? `已删除「${items[0].name}」`
+          : `已删除 ${items.length - failed.length} 项`
+      )
+    }
+    checked.value = []
     await load(currentPath.value, true)
   } finally {
     endBlock()
@@ -1065,7 +1261,7 @@ defineExpose({
     class="pane"
     :class="{
       'side-wide': sideOpen && sideTab !== 'tree',
-      'side-xwide': sideOpen && sideTab === 'tcp',
+      'side-xwide': sideOpen && (sideTab === 'tcp' || sideTab === 'perl' || sideTab === 'closed'),
       'side-off': !sideOpen
     }"
   >
@@ -1102,6 +1298,14 @@ defineExpose({
         >
           服务器状态
         </button>
+        <button
+          class="side-tab"
+          :class="{ active: sideTab === 'closed' }"
+          title="被关闭的进程会记在这里，可以一键重新运行"
+          @click="setTab('closed')"
+        >
+          已关闭进程
+        </button>
         <button class="side-tab" :class="{ active: sideTab === 'term' }" @click="setTab('term')">
           终端
         </button>
@@ -1117,6 +1321,7 @@ defineExpose({
       <PortsPanel v-else-if="sideTab === 'tcp'" />
       <ServerStatusPanel v-else-if="sideTab === 'status'" />
       <LogPanel v-else-if="sideTab === 'log'" @open="openLog" />
+      <ClosedProcsPanel v-else-if="sideTab === 'closed'" />
       <TerminalList v-else />
     </aside>
 
@@ -1172,6 +1377,51 @@ defineExpose({
           @click="downloadAction"
         >
           ⤓ 下载<template v-if="checkedEntries.length"> ({{ checkedEntries.length }})</template>
+        </button>
+
+        <button
+          class="btn sm"
+          :disabled="noTarget"
+          :title="
+            noTarget
+              ? '先在列表里勾选或选中文件、文件夹'
+              : targets.length > 1
+                ? `移动勾选的 ${targets.length} 项到另一个目录`
+                : `把「${targets[0]?.name}」移动到另一个目录`
+          "
+          @click="askRelocate(targets, 'move')"
+        >
+          ⇄ 移动至{{ targetCount }}
+        </button>
+
+        <button
+          class="btn sm"
+          :disabled="noTarget"
+          :title="
+            noTarget
+              ? '先在列表里勾选或选中文件、文件夹'
+              : targets.length > 1
+                ? `复制勾选的 ${targets.length} 项到另一个目录`
+                : `把「${targets[0]?.name}」复制到另一个目录`
+          "
+          @click="askRelocate(targets, 'copy')"
+        >
+          ⧉ 复制至{{ targetCount }}
+        </button>
+
+        <button
+          class="btn sm danger"
+          :disabled="noTarget"
+          :title="
+            noTarget
+              ? '先在列表里勾选或选中文件、文件夹'
+              : targets.length > 1
+                ? `删除勾选的 ${targets.length} 项（不可恢复）`
+                : `删除「${targets[0]?.name}」（不可恢复）`
+          "
+          @click="deleteChecked"
+        >
+          🗑 删除{{ targetCount }}
         </button>
 
         <div class="tool-wrap">
@@ -1378,8 +1628,8 @@ defineExpose({
       </button>
       <button v-if="isPerlFile(menu.entry)" @click="menuDo(askRun)">在后台运行…</button>
       <hr v-if="menu.entry" />
-      <button @click="menuDo((e) => askRelocate(e, 'move'))">移动至…</button>
-      <button @click="menuDo((e) => askRelocate(e, 'copy'))">复制至…</button>
+      <button @click="menuDo((e) => askRelocate([e], 'move'))">移动至…</button>
+      <button @click="menuDo((e) => askRelocate([e], 'copy'))">复制至…</button>
       <hr />
       <button @click="menuDo(renameEntry)">重命名</button>
       <button class="danger" @click="menuDo(removeEntry)">删除</button>
@@ -1389,9 +1639,7 @@ defineExpose({
     <DirPicker
       :open="picker.open"
       :mode="picker.mode"
-      :source-name="picker.entry?.name ?? ''"
-      :source-path="picker.entry ? join(currentPath, picker.entry.name) : ''"
-      :source-is-dir="!!picker.entry?.isDir"
+      :sources="pickerSources"
       :start-dir="currentPath"
       @close="closePicker"
       @pick="doRelocate"
@@ -1516,6 +1764,12 @@ defineExpose({
         <div class="modal-head">
           <h2>{{ editor.name }}</h2>
           <div class="spacer" />
+          <!-- 编码与换行写在这里：保存会按原样写回，用户看得见才不会担心被改格式 -->
+          <span class="editor-meta" :title="`保存时按 ${encodingName(editor.encoding)} 编码、${
+            editor.eol === 'crlf' ? 'CRLF' : 'LF'
+          } 换行写回，不会改变文件格式`">
+            {{ encodingName(editor.encoding) }} · {{ editor.eol === 'crlf' ? 'CRLF' : 'LF' }}
+          </span>
           <span class="hint">{{ editor.size }} 字节</span>
           <button class="btn ghost sm" @click="closeEditor">关闭</button>
         </div>
@@ -1528,12 +1782,12 @@ defineExpose({
           @keydown.ctrl.s.prevent="saveEditor"
         />
 
-        <div v-if="editor.msg" class="error-line" style="margin: 0 20px 10px">
+        <div v-if="editor.msg" class="editor-note">
           {{ editor.msg }}
         </div>
 
         <div class="modal-foot">
-          <span class="hint">Ctrl + S 保存</span>
+          <span class="hint">Ctrl + S 保存 · 按原编码与原换行写回</span>
           <div class="spacer" />
           <button class="btn" @click="closeEditor">取消</button>
           <button class="btn primary" :disabled="editor.saving" @click="saveEditor">

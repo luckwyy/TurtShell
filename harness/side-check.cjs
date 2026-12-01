@@ -52,7 +52,7 @@ const SCRIPT = `(async () => {
     boxRight: Math.round(tabs.getBoundingClientRect().right)
   }
 
-  // ② 传输层标签要把侧栏放宽（七列表格），回到目录标签时恢复 330
+  // ② 传输层标签要把侧栏放宽（九列表格），回到目录标签时恢复 330
   qa('.side-tab')[2].click()
   await sleep(320)
   out.tcpSideWidth = parseFloat(getComputedStyle(q('.pane')).gridTemplateColumns.split(' ')[0])
@@ -167,11 +167,11 @@ app.whenReady().then(async () => {
   const ok =
     out.tabs &&
     !out.tabs.overflow &&
-    // 0.5.0 加了「终端」，六个标签排成 3 列两行
-    out.tabs.count === 6 &&
-    new Set(out.tabs.tops).size === 2 &&
+    // 0.6.0 加了「已关闭进程」，七个标签按 3 列排成三行
+    out.tabs.count === 7 &&
+    new Set(out.tabs.tops).size === 3 &&
     out.tabs.lastRight <= out.tabs.boxRight &&
-    out.tcpSideWidth >= 520 &&
+    out.tcpSideWidth >= 620 &&
     out.treeSideWidth < 400 &&
     out.status &&
     out.status.cards.length === 3 &&

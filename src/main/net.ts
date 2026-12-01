@@ -20,6 +20,8 @@ export interface PortRow {
   user: string
   /** 已运行时长 */
   uptime: string
+  /** 无控制终端（TTY 为 ?）= 后台常驻，与 Perl 面板同义 */
+  daemon: boolean
   /** 完整命令行，行内提示用 */
   cmd: string
 }
@@ -46,6 +48,8 @@ type Family = 'TCP' | 'UDP'
 interface PsInfo {
   ppid: number
   user: string
+  /** 控制终端；`?` 表示没有（后台常驻） */
+  tty: string
   etime: string
   args: string
 }
@@ -156,7 +160,7 @@ function parseLsof(out: string): RawListen[] {
   return rows
 }
 
-const PS_CMDS = ['ps -eo pid=,ppid=,user=,etime=,args=', 'ps aux', 'ps -ef']
+const PS_CMDS = ['ps -eo pid=,ppid=,tty=,user=,etime=,args=', 'ps aux', 'ps -ef']
 
 /** pid → 父进程 / 运行账号 / 运行时长 / 完整命令行 */
 async function readPs(shell: RemoteShell): Promise<Map<number, PsInfo>> {
@@ -165,16 +169,18 @@ async function readPs(shell: RemoteShell): Promise<Map<number, PsInfo>> {
   const r1 = await shell.exec(PS_CMDS[0]).catch(() => null)
   if (r1 && r1.stdout.trim()) {
     for (const raw of r1.stdout.split('\n')) {
+      // PID PPID TTY USER ETIME ARGS...
       const t = raw.trim().split(/\s+/)
-      if (t.length < 5) continue
+      if (t.length < 6) continue
       const pid = Number(t[0])
       if (!Number.isInteger(pid) || pid <= 0) continue
       const ppid = Number(t[1])
       map.set(pid, {
         ppid: Number.isInteger(ppid) ? ppid : 0,
-        user: t[2] ?? '?',
-        etime: t[3] ?? '',
-        args: t.slice(4).join(' ')
+        tty: t[2] ?? '?',
+        user: t[3] ?? '?',
+        etime: t[4] ?? '',
+        args: t.slice(5).join(' ')
       })
     }
     if (map.size > 0) return map
@@ -190,7 +196,14 @@ async function readPs(shell: RemoteShell): Promise<Map<number, PsInfo>> {
       if (t.length < 11) continue
       const pid = Number(t[1])
       if (!Number.isInteger(pid) || pid <= 0) continue
-      map.set(pid, { ppid: 0, user: t[0] ?? '?', etime: '', args: t.slice(10).join(' ') })
+      // USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND
+      map.set(pid, {
+        ppid: 0,
+        tty: t[6] ?? '?',
+        user: t[0] ?? '?',
+        etime: '',
+        args: t.slice(10).join(' ')
+      })
     }
     if (map.size > 0) return map
   }
@@ -208,6 +221,7 @@ async function readPs(shell: RemoteShell): Promise<Map<number, PsInfo>> {
       const ppid = Number(t[2])
       map.set(pid, {
         ppid: Number.isInteger(ppid) ? ppid : 0,
+        tty: t[5] ?? '?',
         user: t[0] ?? '?',
         etime: '',
         args: t.slice(7).join(' ')
@@ -316,8 +330,16 @@ function fileOf(args: string, pf: ProcFiles | undefined, proc: string): string {
   return script || (proc && proc !== '?' ? proc : '')
 }
 
-/** 列出所有处于监听/无连接状态的传输层端口（TCP + UDP）及其所属进程 */
-export async function listPorts(shell: RemoteShell): Promise<PortResult> {
+/**
+ * 只采集「有哪些 socket、归谁」，不补进程详情。
+ *
+ * 抽出来是为了让 Perl 面板复用同一份端口数据：两个面板的字段要完全一致，
+ * 各采一次容易采出差异（状态栏显示 TCP、列表里却是空），也白白多跑一遍 ss。
+ * 需要用户/运行时长/运行文件的地方再各自用 ps 补。
+ */
+export async function collectSockets(
+  shell: RemoteShell
+): Promise<{ raw: RawListen[]; source: string }> {
   const raw: RawListen[] = []
   const used: string[] = []
 
@@ -335,7 +357,12 @@ export async function listPorts(shell: RemoteShell): Promise<PortResult> {
       }
     }
   }
-  const source = used.join(' + ')
+  return { raw, source: used.join(' + ') }
+}
+
+/** 列出所有处于监听/无连接状态的传输层端口（TCP + UDP）及其所属进程 */
+export async function listPorts(shell: RemoteShell): Promise<PortResult> {
+  const { raw, source } = await collectSockets(shell)
 
   const needPs = raw.some((r) => r.pid > 0)
   const ps = needPs ? await readPs(shell).catch(() => new Map<number, PsInfo>()) : new Map<number, PsInfo>()
@@ -360,6 +387,7 @@ export async function listPorts(shell: RemoteShell): Promise<PortResult> {
       file: fileOf(info?.args ?? '', r.pid ? files.get(r.pid) : undefined, proc),
       user: info?.user ?? '-',
       uptime: info?.etime ? fmtEtime(info.etime) : '-',
+      daemon: info ? info.tty === '?' || info.tty === '??' : false,
       cmd: info?.args ?? ''
     }
   })

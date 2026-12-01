@@ -8,9 +8,8 @@ const sid = inject(SidKey, '')
 const props = defineProps<{
   open: boolean
   mode: 'move' | 'copy'
-  sourceName: string
-  sourcePath: string
-  sourceIsDir: boolean
+  /** 要搬动的条目：单选时 1 个，勾选多个时就是一批 */
+  sources: { path: string; name: string; isDir: boolean }[]
   startDir: string
 }>()
 
@@ -74,14 +73,29 @@ const crumbs = computed(() => {
 /** 最终落地目录：选中了子目录就用子目录，否则用当前浏览目录 */
 const targetDir = computed(() => picked.value || browse.value)
 
-/** 明显不合法的目标，提前说明，避免用户点了才报错 */
+/** 标题上显示的对象名 */
+const sourceLabel = computed(() =>
+  props.sources.length > 1 ? `${props.sources.length} 个项目` : (props.sources[0]?.name ?? '')
+)
+
+/**
+ * 明显不合法的目标，提前说明，避免用户点了才报错。
+ *
+ * 多选时逐条检查：只要有一个源是文件夹、而目标落在它自己的子树里，
+ * 整个操作都不能做（真做下去会把文件夹搬进自己里面，数据就丢了）。
+ */
 const blocked = computed(() => {
   const t = targetDir.value
-  if (props.sourceIsDir) {
-    if (t === props.sourcePath) return '这就是源文件夹本身'
-    if (t.startsWith(props.sourcePath.replace(/\/+$/, '') + '/')) return '不能放进它自己的子目录'
+  for (const src of props.sources) {
+    if (!src.isDir) continue
+    if (t === src.path) return `「${src.name}」就是源文件夹本身`
+    if (t.startsWith(src.path.replace(/\/+$/, '') + '/')) return `不能把「${src.name}」放进它自己的子目录`
   }
-  if (t === parentOf(props.sourcePath)) return '这就是它当前所在的目录，无需操作'
+  if (props.sources.length > 0 && props.sources.every((x) => t === parentOf(x.path))) {
+    return props.sources.length > 1
+      ? '这就是它们当前所在的目录，无需操作'
+      : '这就是它当前所在的目录，无需操作'
+  }
   return ''
 })
 
@@ -103,7 +117,7 @@ function confirm(): void {
   <div v-if="open" class="mask" style="z-index: 330">
     <div class="modal picker-modal">
       <div class="modal-head">
-        <h2>{{ mode === 'move' ? '移动' : '复制' }}「{{ sourceName }}」到…</h2>
+        <h2>{{ mode === 'move' ? '移动' : '复制' }}「{{ sourceLabel }}」到…</h2>
         <div class="spacer" />
         <button class="btn ghost sm" @click="emit('close')">关闭</button>
       </div>

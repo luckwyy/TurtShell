@@ -66,9 +66,21 @@ export interface SavedConnection {
 export interface PerlProcess {
   pid: number
   ppid: number
+  /** 脚本文件名 */
   file: string
+  /** 运行文件的绝对路径 */
+  path: string
+  /** 进程名（脚本名优先） */
+  proc: string
   cmd: string
+  /** 监听端口，多个用逗号分隔 */
   ports: string
+  /** 监听协议，与 ports 同序 */
+  proto: string
+  /** 监听地址，与 ports 同序 */
+  addr: string
+  /** 运行账号 */
+  user: string
   daemon: boolean
   uptime: string
   tty: string
@@ -88,6 +100,54 @@ export interface PerlRunResult {
   log: string
   alive: boolean
   output: string
+}
+
+/** 文本编码：保存时按原样写回 */
+export type TextEncoding = 'utf-8' | 'utf-8-bom' | 'gb18030' | 'latin1'
+/** 换行风格 */
+export type TextEol = 'lf' | 'crlf'
+
+export interface TextMeta {
+  encoding: TextEncoding
+  eol: TextEol
+}
+
+/**
+ * 打开文件准备编辑的结果。
+ * text 为 false 表示这不是文本（或者大到编辑不了），调用方应该改为下载。
+ */
+export interface OpenTextResult extends TextMeta {
+  text: boolean
+  reason?: string
+  size: number
+  content: string
+}
+
+/** 一个监听 socket 的三元组 */
+export interface ProcSocket {
+  port: number
+  proto: string
+  addr: string
+}
+
+/** 「已关闭运行的进程」里的一条记录 */
+export interface ClosedProc {
+  id: string
+  at: number
+  pid: number
+  sockets: ProcSocket[]
+  file: string
+  cmd: string
+  cwd: string
+  /** 一键运行命令：展示的与实际执行的完全同一条 */
+  runCommand: string
+  /** 连命令行都没读到就没法重跑 */
+  relaunchable: boolean
+}
+
+/** 关闭进程的结果：kill 是过程，record 是记下来的重跑依据 */
+export interface ProcKillResult extends PerlKillResult {
+  record: ClosedProc | null
 }
 
 export interface PerlKillResult {
@@ -119,6 +179,8 @@ export interface PortRow {
   file: string
   user: string
   uptime: string
+  /** 无控制终端 = 后台常驻 */
+  daemon: boolean
   cmd: string
 }
 
@@ -158,6 +220,20 @@ export interface TerminalSize {
   rows: number
 }
 
+/**
+ * 连接策略：倒计时总秒数 + 两条提示文案。
+ *
+ * 从主进程取，渲染层不自己抄一份数字，避免两边对不上。
+ */
+export interface ConnectPolicy {
+  /** 倒计时总秒数 */
+  timeoutSec: number
+  /** 倒计时归零时的提示 */
+  timeoutMsg: string
+  /** 用户主动取消时的提示 */
+  cancelMsg: string
+}
+
 export interface OpLogList {
   dir: string
   degraded: boolean
@@ -175,6 +251,12 @@ export type Envelope<T> = { ok: true; data: T } | { ok: false; error: string }
 const api = {
   connect: (sid: string, opts: ConnectOptions & { label?: string }) =>
     ipcRenderer.invoke('sftp:connect', sid, opts) as Promise<Envelope<{ label: string }>>,
+  /** 撤销一次正在进行的连接（倒计时归零 / 用户点取消） */
+  cancelConnect: (sid: string, reason: string) =>
+    ipcRenderer.invoke('sftp:cancelConnect', sid, reason) as Promise<Envelope<void>>,
+  /** 连接策略：倒计时秒数与提示文案 */
+  connectPolicy: () =>
+    ipcRenderer.invoke('app:connectPolicy') as Promise<Envelope<ConnectPolicy>>,
   disconnect: (sid: string) =>
     ipcRenderer.invoke('sftp:disconnect', sid) as Promise<Envelope<void>>,
   list: (sid: string, dir: string) =>
@@ -189,12 +271,10 @@ const api = {
     ipcRenderer.invoke('fs:move', sid, from, destDir) as Promise<Envelope<string>>,
   copyEntry: (sid: string, from: string, destDir: string) =>
     ipcRenderer.invoke('fs:copy', sid, from, destDir) as Promise<Envelope<string>>,
-  readText: (sid: string, p: string) =>
-    ipcRenderer.invoke('sftp:readText', sid, p) as Promise<
-      Envelope<{ content: string; size: number; utf8: boolean }>
-    >,
-  writeText: (sid: string, p: string, content: string) =>
-    ipcRenderer.invoke('sftp:writeText', sid, p, content) as Promise<Envelope<void>>,
+  openText: (sid: string, p: string) =>
+    ipcRenderer.invoke('sftp:openText', sid, p) as Promise<Envelope<OpenTextResult>>,
+  writeText: (sid: string, p: string, content: string, meta: TextMeta) =>
+    ipcRenderer.invoke('sftp:writeText', sid, p, content, meta) as Promise<Envelope<void>>,
   createFile: (sid: string, p: string) =>
     ipcRenderer.invoke('sftp:createFile', sid, p) as Promise<Envelope<void>>,
   upload: (sid: string, paths: string[], remoteDir: string) =>
@@ -250,10 +330,23 @@ const api = {
   perlRun: (sid: string, remotePath: string, opts?: PerlRunOptions) =>
     ipcRenderer.invoke('perl:run', sid, remotePath, opts) as Promise<Envelope<PerlRunResult>>,
   perlKill: (sid: string, pid: number) =>
-    ipcRenderer.invoke('perl:kill', sid, pid) as Promise<Envelope<PerlKillResult>>,
+    ipcRenderer.invoke('perl:kill', sid, pid) as Promise<Envelope<ProcKillResult>>,
   perlDiag: (sid: string) => ipcRenderer.invoke('perl:diag', sid) as Promise<Envelope<PerlDiag>>,
-  /* ---------- TCP 监听端口 ---------- */
+  /* ---------- 传输层端口 ---------- */
   netList: (sid: string) => ipcRenderer.invoke('net:list', sid) as Promise<Envelope<PortResult>>,
+  netKill: (sid: string, pid: number) =>
+    ipcRenderer.invoke('net:kill', sid, pid) as Promise<Envelope<ProcKillResult>>,
+  /* ---------- 已关闭运行的进程 ---------- */
+  closedList: (sid: string) =>
+    ipcRenderer.invoke('closed:list', sid) as Promise<Envelope<ClosedProc[]>>,
+  closedRun: (sid: string, id: string) =>
+    ipcRenderer.invoke('closed:run', sid, id) as Promise<
+      Envelope<{ pid: number; alive: boolean; output: string }>
+    >,
+  closedRemove: (sid: string, id: string) =>
+    ipcRenderer.invoke('closed:remove', sid, id) as Promise<Envelope<{ removed: boolean }>>,
+  closedClear: (sid: string) =>
+    ipcRenderer.invoke('closed:clear', sid) as Promise<Envelope<{ removed: number }>>,
   /* ---------- 服务器状态（内存 / CPU / 存储） ---------- */
   sysStatus: (sid: string) => ipcRenderer.invoke('sys:status', sid) as Promise<Envelope<SysStatus>>,
   /* ---------- 交互式终端（PTY） ---------- */

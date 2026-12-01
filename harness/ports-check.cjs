@@ -73,8 +73,10 @@ app.whenReady().then(async () => {
 
   const ok =
     out.heads &&
-    out.heads.length === 7 &&
+    out.heads.length === 9 &&
     out.heads[1] === '协议' &&
+    out.heads[7] === '常驻' &&
+    out.heads[8] === '已运行时长' &&
     out.port53 &&
     out.port53.rows === 2 &&
     out.port53.shared === false &&

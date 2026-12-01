@@ -97,6 +97,55 @@ export interface SysStatus {
   at: number
 }
 
+
+/* ---------- 文本编辑 ---------- */
+
+/**
+ * 文本编码。渲染层单独定义一份，不走 `import type` 去引 preload：
+ * 渲染进程的 vite root 是 src/renderer，跨目录引用在开发模式下会被 fs.allow 拦下。
+ * 这几个名字与 preload 里的一一对应，改的时候两边一起改。
+ */
+export type TextEncoding = 'utf-8' | 'utf-8-bom' | 'gb18030' | 'latin1'
+
+/** 换行风格：保存时要还原成文件原本的写法 */
+export type TextEol = 'lf' | 'crlf'
+
+/* ---------- 进程 ---------- */
+
+/** 一个监听 socket 的三元组 */
+export interface ProcSocket {
+  port: number
+  proto: string
+  addr: string
+}
+
+/**
+ * 「已关闭运行的进程」里的一条记录。
+ *
+ * 关键在 runCommand：它是关闭前从 /proc/<pid>/cmdline + cwd 还原出来的完整命令，
+ * 点「一键运行」执行的就是这一条。没有它就没法重跑——进程一死，它的启动参数就没了。
+ */
+export interface ClosedProc {
+  id: string
+  at: number
+  pid: number
+  sockets: ProcSocket[]
+  file: string
+  cmd: string
+  cwd: string
+  runCommand: string
+  relaunchable: boolean
+}
+
+/** 关闭进程的结果：kill 是过程，record 是记下来的重跑依据 */
+export interface ProcKillResult {
+  ok: boolean
+  killed: number[]
+  children: number[]
+  survivors: number[]
+  record: ClosedProc | null
+}
+
 /** 终端窗口尺寸（列数 / 行数） */
 export interface TerminalSize {
   cols: number

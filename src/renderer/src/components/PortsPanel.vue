@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useColResize } from '../composables/use-col-resize'
 import { ActiveKey, SidKey } from '../session'
 
@@ -17,13 +17,15 @@ const active = inject(ActiveKey, ref(true))
  * 进程名与路径超宽时用省略号截断是既有设计，表头不允许被拖到看不见。
  */
 const colW = useColResize([
-  { key: 'tport', width: 84, min: 56 },
-  { key: 'tproto', width: 52, min: 44 },
-  { key: 'tproc', width: 110, min: 60 },
+  { key: 'tport', width: 70, min: 44 },
+  { key: 'tproto', width: 48, min: 44 },
+  { key: 'tproc', width: 92, min: 48 },
   { key: 'tfile', flex: true, min: 80 },
-  { key: 'tpid', width: 78, min: 42 },
-  { key: 'tuser', width: 58, min: 52 },
-  { key: 'taddr', width: 66, min: 60 }
+  { key: 'tpid', width: 64, min: 40 },
+  { key: 'tuser', width: 54, min: 46 },
+  { key: 'taddr', width: 66, min: 60 },
+  { key: 'tdaemon', width: 46, min: 44 },
+  { key: 'tup', width: 74, min: 66 }
 ])
 
 interface PortRow {
@@ -37,6 +39,8 @@ interface PortRow {
   file: string
   user: string
   uptime: string
+  /** 无控制终端 = 后台常驻 */
+  daemon: boolean
   cmd: string
 }
 
@@ -146,7 +150,108 @@ watch(active, (on) => {
   }
 })
 
-onBeforeUnmount(stopPolling)
+/* ---------- 关闭进程 ---------- */
+
+/**
+ * 右键菜单（需求：传输层也能关进程）。
+ *
+ * sshd 不提供这个入口：它就是当前这条 SSH 连接本身，关掉当场掉线，
+ * 而且服务器上往往没有第二个入口能连回去。主进程那边还会再拦一次 ——
+ * 界面隐藏只是第一道，真正兜底的是主进程的 isProtectedProc。
+ */
+// 与主进程 procs.ts 的 PROTECTED_NAME 保持一致（词边界，覆盖 sshd: user@pts/0 这类 argv[0]）
+const PROTECTED = /^(?:sshd\b|systemd-ssh\b|dropbear\b)/i
+
+const menu = ref<{ open: boolean; x: number; y: number; row: PortRow | null }>({
+  open: false,
+  x: 0,
+  y: 0,
+  row: null
+})
+const menuEl = ref<HTMLElement | null>(null)
+const confirmDlg = ref<{ open: boolean; row: PortRow | null }>({ open: false, row: null })
+const killing = ref(false)
+const okMsg = ref('')
+
+function isProtected(r: PortRow | null): boolean {
+  if (!r) return false
+  if (r.pid <= 1) return true
+  return PROTECTED.test(r.proc.trim())
+}
+
+/** 没有 pid（非 root 读不到归属）或受保护的进程，不给关闭入口 */
+function canKill(r: PortRow | null): boolean {
+  return !!r && r.pid > 0 && !isProtected(r)
+}
+
+function openMenu(ev: MouseEvent, r: PortRow): void {
+  if (!canKill(r)) {
+    // 受保护的进程也弹一下，但只说明原因，不给「关闭」按钮 —— 静默无反应更让人困惑
+    menu.value = { open: true, x: ev.clientX, y: ev.clientY, row: r }
+    void nextTick(clampMenu)
+    return
+  }
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, row: r }
+  void nextTick(clampMenu)
+}
+
+function clampMenu(): void {
+  const el = menuEl.value
+  if (!el || !menu.value.open) return
+  const pad = 6
+  const rect = el.getBoundingClientRect()
+  menu.value.x = Math.min(menu.value.x, Math.max(pad, window.innerWidth - rect.width - pad))
+  menu.value.y = Math.min(menu.value.y, Math.max(pad, window.innerHeight - rect.height - pad))
+}
+
+function closeMenu(): void {
+  menu.value.open = false
+}
+
+function askKill(): void {
+  const row = menu.value.row
+  menu.value.open = false
+  if (!row || !canKill(row)) return
+  confirmDlg.value = { open: true, row }
+}
+
+async function doKill(): Promise<void> {
+  const row = confirmDlg.value.row
+  confirmDlg.value.open = false
+  if (!row) return
+  killing.value = true
+  okMsg.value = ''
+  errMsg.value = ''
+  stopPolling()
+  try {
+    const res = await window.api.netKill(sid, row.pid)
+    if (!res.ok) {
+      errMsg.value = res.error
+    } else if (!res.data.ok) {
+      const tail = res.data.survivors.length
+        ? `（仍在运行：${res.data.survivors.join('、')}）`
+        : ''
+      errMsg.value = `进程 ${row.pid} 未能结束${tail}，可能权限不足（需要 root 或同一用户）`
+    } else {
+      const kids = res.data.children.length
+      okMsg.value =
+        `已结束进程 ${row.pid}（${row.proc}，端口 ${row.port}/${row.proto}）` +
+        (kids > 0 ? `，并一并结束了 ${kids} 个子进程` : '') +
+        '。它已记入「已关闭运行的进程」，需要时可以一键重新运行。'
+    }
+  } finally {
+    killing.value = false
+    await refresh()
+    if (active.value) startPolling()
+  }
+}
+
+onMounted(() => window.addEventListener('click', closeMenu))
+
+onBeforeUnmount(() => {
+  stopPolling()
+  window.removeEventListener('click', closeMenu)
+})
 </script>
 
 <template>
@@ -162,7 +267,8 @@ onBeforeUnmount(stopPolling)
     </div>
 
     <div v-if="errMsg" class="error-line">{{ errMsg }}</div>
-    <div v-else-if="restricted" class="ports-hint">
+    <div v-if="okMsg" class="ok-line">{{ okMsg }}</div>
+    <div v-if="!errMsg && !okMsg && restricted" class="ports-hint">
       部分端口读不到进程归属（需要 root 权限才能看到其他用户的 socket）
     </div>
 
@@ -262,6 +368,36 @@ onBeforeUnmount(stopPolling)
                 @dblclick.stop.prevent="colW.resetWidth('tuser')"
               />
               监听地址
+              <span
+                class="col-resizer at-r"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('taddr', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('taddr')"
+              />
+            </th>
+            <th class="col-daemon" :style="colW.widthOf('tdaemon')">
+              <span
+                class="col-resizer at-l"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('taddr', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('taddr')"
+              />
+              常驻
+              <span
+                class="col-resizer at-r"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('tdaemon', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('tdaemon')"
+              />
+            </th>
+            <th class="col-up" :style="colW.widthOf('tup')">
+              <span
+                class="col-resizer at-l"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('tdaemon', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('tdaemon')"
+              />
+              已运行时长
             </th>
           </tr>
         </thead>
@@ -271,6 +407,15 @@ onBeforeUnmount(stopPolling)
               v-for="(r, i) in g.members"
               :key="`${r.port}-${r.proto}-${r.addr}-${r.pid}`"
               :class="{ 'share-row': i > 0, 'group-end': i === g.members.length - 1 }"
+              :title="
+                isProtected(r)
+                  ? `${r.proc} 是远程连接服务，关闭会断开当前连接，不提供关闭入口`
+                  : canKill(r)
+                    ? '右键可关闭这个进程'
+                    : '读不到进程归属（需要 root 权限），无法关闭'
+              "
+              @contextmenu.prevent="openMenu($event, r)"
+              @click.stop
             >
               <td v-if="i === 0" class="col-tport" :rowspan="g.members.length">
                 <b>{{ g.port }}</b>
@@ -291,6 +436,7 @@ onBeforeUnmount(stopPolling)
               </td>
               <td :title="r.cmd">
                 <span v-if="i > 0" class="share-branch">└</span>
+                <span v-if="isProtected(r)" class="lock-chip" title="远程连接服务，不可关闭">🔒</span>
                 {{ r.proc }}
               </td>
               <td class="col-tfile" :title="r.file || r.cmd || '读不到文件路径（可能权限不足）'">
@@ -309,6 +455,12 @@ onBeforeUnmount(stopPolling)
               </td>
               <td class="col-tuser">{{ r.user }}</td>
               <td class="col-taddr" :title="r.addr">{{ r.addr }}</td>
+              <td class="col-daemon">
+                <span :class="['daemon-badge', r.daemon ? 'on' : 'off']">
+                  {{ r.daemon ? '是' : '否' }}
+                </span>
+              </td>
+              <td class="col-up">{{ r.uptime }}</td>
             </tr>
           </template>
         </tbody>
@@ -325,5 +477,56 @@ onBeforeUnmount(stopPolling)
       出子进程后继承 fd），不是重复监听。
     </div>
     <div v-if="source" class="ports-foot">采集命令：{{ source }}</div>
+
+    <!-- 行右键菜单 -->
+    <div
+      v-if="menu.open"
+      ref="menuEl"
+      class="context-menu"
+      :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
+      @click.stop
+    >
+      <template v-if="canKill(menu.row)">
+        <button class="danger" @click="askKill">关闭运行</button>
+      </template>
+      <template v-else>
+        <button disabled>
+          {{ isProtected(menu.row) ? '远程连接服务，不可关闭' : '读不到进程归属，无法关闭' }}
+        </button>
+      </template>
+    </div>
+
+    <!-- 二次确认 -->
+    <div v-if="confirmDlg.open && confirmDlg.row" class="mask" style="z-index: 300">
+      <div class="modal" style="width: 420px">
+        <div class="modal-head">
+          <h2>确认关闭进程</h2>
+        </div>
+        <div style="padding: 18px 20px; line-height: 1.9">
+          <p>
+            即将结束进程 <b>#{{ confirmDlg.row.pid }}</b>（{{ confirmDlg.row.proc }}），
+            它正在监听 <b>{{ confirmDlg.row.addr }}:{{ confirmDlg.row.port }}/{{ confirmDlg.row.proto }}</b>。
+          </p>
+          <p class="hint" style="margin-top: 8px">
+            先发 TERM，1 秒内没退出会改用 KILL；由它 fork
+            出的子进程一并结束，端口随之释放。关闭前会记下它的启动命令，
+            之后可以在「已关闭运行的进程」里一键重新运行。
+          </p>
+        </div>
+        <div class="modal-foot">
+          <div class="spacer" />
+          <button class="btn" @click="confirmDlg.open = false">取消</button>
+          <button class="btn danger-solid" @click="doKill">确认关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 正在结束 -->
+    <div v-if="killing" class="mask" style="z-index: 320">
+      <div class="block-box">
+        <div class="spinner" />
+        <div class="block-text">正在结束进程…</div>
+      </div>
+    </div>
   </div>
 </template>

@@ -34,25 +34,37 @@ declare module 'ssh2-sftp-client' {
     step?: (totalTransferred: number, chunk: number, total: number) => void
     concurrency?: number
     chunkSize?: number
+    [key: string]: unknown
   }
 
   export default class SftpClient {
     constructor(name?: string)
+    /**
+     * 底层 ssh2 客户端。
+     *
+     * 握手进行中要能把它掐掉：ssh2 的 Client.destroy() 会销毁底层 socket，
+     * 正在等待握手的 connect promise 随即 reject。
+     */
+    client: {
+      destroy?: () => void
+      end?: () => void
+    }
     connect(options: ConnectOptions): Promise<void>
     end(): Promise<void>
     list(remotePath: string): Promise<FileInfo[]>
     stat(remotePath: string): Promise<StatInfo>
     mkdir(remotePath: string, recursive?: boolean): Promise<string>
-    rmdir(remotePath: string, recursive?: boolean): Promise<void>
+    rmdir(remotePath: string, noErrorOK?: boolean): Promise<void>
     delete(remotePath: string, noErrorOK?: boolean): Promise<void>
     rename(fromPath: string, toPath: string): Promise<void>
     fastPut(localPath: string, remotePath: string, options?: TransferOptions): Promise<string>
     fastGet(remotePath: string, localPath: string, options?: TransferOptions): Promise<string>
+    realPath(remotePath: string, addListeners?: boolean): Promise<string>
     get(remotePath: string, options?: Record<string, unknown>): Promise<Buffer | string>
     put(
       input: Buffer | string,
       remotePath: string,
-      options?: Record<string, unknown>
+      options?: TransferOptions
     ): Promise<string>
   }
 }

@@ -7,22 +7,39 @@ const sid = inject(SidKey, '')
 /** 非活动标签暂停轮询：后台会话没必要每 3 秒发一次 ps */
 const active = inject(ActiveKey, ref(true))
 
-/** 表头列宽可拖动；文件名列是弹性列，吃掉剩余空间。
- *  `min` 取「表头完整显示」的宽度（实测：端口/常驻 35、已运行 47，各留 6px 余量）；
- *  侧栏只有 470px，文件名与端口号超出时用省略号截断是既有设计，但表头绝不能被拖到看不见 */
+/**
+ * 表头列宽可拖动；运行文件列是弹性列，吃掉剩余空间。
+ *
+ * 字段与传输层面板**完全一致**（端口 / 协议 / 进程 / 运行文件 / PID / 用户 /
+ * 监听地址 / 常驻 / 已运行时长），用户在两个标签之间来回切换时不用重新找列。
+ * 九列在 470px 里放不下，所以 Perl 标签也用 .side-xwide（同传输层），
+ * `min` 一律按「表头文字完整显示」取值。
+ */
 const colW = useColResize([
-  { key: 'name', flex: true, min: 110 },
-  { key: 'port', width: 78, min: 42 },
-  { key: 'daemon', width: 46, min: 42 },
-  { key: 'up', width: 80, min: 54 }
+  { key: 'port', width: 70, min: 44 },
+  { key: 'proto', width: 46, min: 44 },
+  { key: 'proc', width: 90, min: 48 },
+  { key: 'file', flex: true, min: 90 },
+  { key: 'pid', width: 62, min: 40 },
+  { key: 'user', width: 54, min: 46 },
+  { key: 'addr', width: 66, min: 60 },
+  { key: 'daemon', width: 46, min: 44 },
+  { key: 'up', width: 74, min: 66 }
 ])
 
 interface PerlProcess {
   pid: number
   ppid: number
   file: string
+  /** 运行文件的绝对路径 */
+  path: string
+  /** 进程名（脚本名优先） */
+  proc: string
   cmd: string
   ports: string
+  proto: string
+  addr: string
+  user: string
   daemon: boolean
   uptime: string
   tty: string
@@ -35,15 +52,16 @@ const loading = ref(false)
 const killing = ref(false)
 const lastAt = ref('')
 
-/** 文件名拆成「主体 + 后缀」：列宽不够时只压缩主体，.pl 这类后缀永远可见 */
-function baseOf(name: string): string {
-  const i = name.lastIndexOf('.')
-  return i > 0 ? name.slice(0, i) : name
-}
-
-function extOf(name: string): string {
-  const i = name.lastIndexOf('.')
-  return i > 0 ? name.slice(i) : ''
+/** 长路径中间省略：保留目录开头与文件名，结尾的文件名不会被切掉 */
+function shortPath(p: string, max = 30): string {
+  if (!p || p.length <= max) return p
+  const i = p.lastIndexOf('/')
+  if (i <= 0) return p
+  const name = p.slice(i + 1)
+  const dir = p.slice(0, i)
+  const keep = Math.max(4, max - name.length - 2)
+  if (dir.length <= keep) return p
+  return `${dir.slice(0, keep)}…/${name}`
 }
 
 const menu = ref<{ open: boolean; x: number; y: number; row: PerlProcess | null }>({
@@ -184,9 +202,11 @@ async function doKill(): Promise<void> {
     } else if (res.data.children.length > 0) {
       okMsg.value =
         `已结束进程 ${row.pid}，并一并结束了它 fork 出的 ${res.data.children.length} 个子进程` +
-        `（${res.data.children.join('、')}），共 ${res.data.killed.length} 个进程退出。监听端口已释放。`
+        `（${res.data.children.join('、')}），共 ${res.data.killed.length} 个进程退出。监听端口已释放。` +
+        '已记入「已关闭进程」，需要时可一键重新运行。'
     } else {
-      okMsg.value = `已结束进程 ${row.pid}。`
+      okMsg.value =
+        `已结束进程 ${row.pid}。已记入「已关闭进程」，需要时可一键重新运行。`
     }
   } finally {
     killing.value = false
@@ -254,22 +274,7 @@ onBeforeUnmount(() => {
       <table class="perl-table">
         <thead>
           <tr>
-            <th :style="colW.widthOf('name')">
-              文件名
-              <span
-                class="col-resizer at-r"
-                title="拖动调整列宽，双击恢复默认"
-                @pointerdown.stop.prevent="colW.startResize('name', $event)"
-                @dblclick.stop.prevent="colW.resetWidth('name')"
-              />
-            </th>
-            <th class="col-port" :style="colW.widthOf('port')">
-              <span
-                class="col-resizer at-l"
-                title="拖动调整列宽，双击恢复默认"
-                @pointerdown.stop.prevent="colW.startResize('name', $event)"
-                @dblclick.stop.prevent="colW.resetWidth('name')"
-              />
+            <th class="col-tport" :style="colW.widthOf('port')">
               端口
               <span
                 class="col-resizer at-r"
@@ -278,12 +283,102 @@ onBeforeUnmount(() => {
                 @dblclick.stop.prevent="colW.resetWidth('port')"
               />
             </th>
-            <th class="col-daemon" :style="colW.widthOf('daemon')">
+            <th class="col-tproto" :style="colW.widthOf('proto')">
               <span
                 class="col-resizer at-l"
                 title="拖动调整列宽，双击恢复默认"
                 @pointerdown.stop.prevent="colW.startResize('port', $event)"
                 @dblclick.stop.prevent="colW.resetWidth('port')"
+              />
+              协议
+              <span
+                class="col-resizer at-r"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('proto', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('proto')"
+              />
+            </th>
+            <th class="col-tproc" :style="colW.widthOf('proc')">
+              <span
+                class="col-resizer at-l"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('proto', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('proto')"
+              />
+              进程
+              <span
+                class="col-resizer at-r"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('proc', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('proc')"
+              />
+            </th>
+            <th class="col-tfile" :style="colW.widthOf('file')">
+              <span
+                class="col-resizer at-l"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('proc', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('proc')"
+              />
+              运行文件
+              <span
+                class="col-resizer at-r"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('file', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('file')"
+              />
+            </th>
+            <th class="col-tpid" :style="colW.widthOf('pid')">
+              <span
+                class="col-resizer at-l"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('file', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('file')"
+              />
+              PID
+              <span
+                class="col-resizer at-r"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('pid', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('pid')"
+              />
+            </th>
+            <th class="col-tuser" :style="colW.widthOf('user')">
+              <span
+                class="col-resizer at-l"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('pid', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('pid')"
+              />
+              用户
+              <span
+                class="col-resizer at-r"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('user', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('user')"
+              />
+            </th>
+            <th class="col-taddr" :style="colW.widthOf('addr')">
+              <span
+                class="col-resizer at-l"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('user', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('user')"
+              />
+              监听地址
+              <span
+                class="col-resizer at-r"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('addr', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('addr')"
+              />
+            </th>
+            <th class="col-daemon" :style="colW.widthOf('daemon')">
+              <span
+                class="col-resizer at-l"
+                title="拖动调整列宽，双击恢复默认"
+                @pointerdown.stop.prevent="colW.startResize('addr', $event)"
+                @dblclick.stop.prevent="colW.resetWidth('addr')"
               />
               常驻
               <span
@@ -300,7 +395,7 @@ onBeforeUnmount(() => {
                 @pointerdown.stop.prevent="colW.startResize('daemon', $event)"
                 @dblclick.stop.prevent="colW.resetWidth('daemon')"
               />
-              已运行
+              已运行时长
             </th>
           </tr>
         </thead>
@@ -311,13 +406,15 @@ onBeforeUnmount(() => {
             @contextmenu.prevent="openMenu($event, r)"
             @click.stop
           >
-            <td class="name-cell">
+            <td class="col-tport">
+              <b>{{ r.ports }}</b>
+            </td>
+            <td class="col-tproto">{{ r.proto }}</td>
+            <td class="col-tproc">
               <div class="name-inner">
-                <span class="perl-name" :title="r.cmd ? `${r.file}\n${r.cmd}` : r.file">
-                  <span class="perl-base">{{ baseOf(r.file) }}</span>
-                  <span class="perl-ext">{{ extOf(r.file) }}</span>
+                <span class="perl-name" :title="r.cmd ? `${r.path}\n${r.cmd}` : r.path">
+                  {{ r.proc }}
                 </span>
-                <span class="pid-chip">{{ r.pid }}</span>
                 <span
                   v-if="parentOf(r)"
                   class="child-chip"
@@ -335,7 +432,12 @@ onBeforeUnmount(() => {
                 >
               </div>
             </td>
-            <td class="col-port">{{ r.ports }}</td>
+            <td class="col-tfile" :title="r.path || r.cmd">
+              <span class="tfile">{{ shortPath(r.path || r.file) }}</span>
+            </td>
+            <td class="col-tpid">{{ r.pid }}</td>
+            <td class="col-tuser">{{ r.user }}</td>
+            <td class="col-taddr" :title="r.addr">{{ r.addr }}</td>
             <td class="col-daemon">
               <span :class="['daemon-badge', r.daemon ? 'on' : 'off']">
                 {{ r.daemon ? '是' : '否' }}

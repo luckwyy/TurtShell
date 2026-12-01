@@ -2,15 +2,19 @@ import { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, clipboard } fr
 import nodePath from 'node:path'
 import fs from 'node:fs'
 import { SftpService, type ConnectOptions, type TransferProgress } from './sftp'
+import type { TextMeta } from './textprobe'
 import { RemoteShell } from './remote-exec'
-import { listPerl, runPerl, killPerl, diagnosePerl, type RunOptions } from './perl'
+import { listPerl, runPerl, diagnosePerl, type RunOptions } from './perl'
 import { listPorts } from './net'
+import { killAndRemember, relaunch } from './proc-actions'
+import { clearClosed, listClosed, removeClosed, serverKey } from './closed-store'
 import { readSysStatus } from './sysinfo'
 import { readClipboardFiles } from './clipboard-files'
 import type { TerminalHandle, TerminalSize } from './terminal'
 import { copyEntry, moveEntry } from './fileops'
 import { OpLogger } from './oplog'
 import { DownloadQueue, DOWNLOAD_LIMIT, type BatchItem } from './download-queue'
+import { CONNECT_CANCEL_MSG, CONNECT_POLICY } from '../shared/connect'
 import {
   loadConnections,
   saveConnections,
@@ -42,6 +46,15 @@ interface Session {
 
 const sessions = new Map<string, Session>()
 
+/**
+ * 正在建立、还没成功的连接。
+ *
+ * 连接期间会话还没进池子（先进池子的话，失败的连接会留下一个空标签），
+ * 但渲染层这时可能要点「取消连接」——靠这张表找到对应的服务实例，
+ * 让它把底层 socket 掐掉。连接成功或失败后立刻从表里摘掉。
+ */
+const pendingConnects = new Map<string, SftpService>()
+
 type Envelope<T> = { ok: true; data: T } | { ok: false; error: string }
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -59,6 +72,17 @@ function need(sid: string | undefined): Session {
   const s = sid ? sessions.get(sid) : undefined
   if (!s) throw new Error('该连接已关闭，请重新连接服务器')
   return s
+}
+
+/**
+ * 会话 → 服务器身份（用户名@主机:端口）。
+ *
+ * 「已关闭运行的进程」「终端的断开历史」都按这个 key 存，
+ * 所以断开重连同一台机器还能看到上次的记录；换一台服务器互不相干。
+ */
+function keyOf(sid: string): string {
+  const s = need(sid)
+  return serverKey(s.opts.username, s.opts.host, s.opts.port)
 }
 
 /**
@@ -190,7 +214,13 @@ function registerIpc(): void {
 
         // 关键顺序：先在独立实例上把连接建立起来，成功了才登记进池子。
         // 失败时池子里原来那台服务器完全没被动过，用户不会因为点错一行就掉线。
-        await sftp.connect(opts)
+        // 建立期间挂进待连接表，渲染层随时可以喊停。
+        pendingConnects.set(sid, sftp)
+        try {
+          await sftp.connect(opts)
+        } finally {
+          pendingConnects.delete(sid)
+        }
 
         const shell = new RemoteShell(opts)
         const log = new OpLogger(shell, opts.host, opts.username)
@@ -221,6 +251,27 @@ function registerIpc(): void {
     })
   )
 
+  /**
+   * 撤销一次正在进行的连接。
+   *
+   * 倒计时归零、或用户手动点「取消连接」时由渲染层调用。
+   * 被撤销的连接不会进会话池，也不会留下标签页，等于这次动作完全没发生。
+   */
+  ipcMain.handle('sftp:cancelConnect', (_e, sid: string, reason: string) =>
+    wrap(async () => {
+      pendingConnects.get(sid)?.abortConnect(reason || CONNECT_CANCEL_MSG)
+    })
+  )
+
+  /**
+   * 连接策略（倒计时秒数与提示文案）。
+   *
+   * 渲染层不直接 import src/shared 下的常量（渲染进程的 vite root 是
+   * src/renderer，跨目录引用在开发模式下会被 fs.allow 拦下），
+   * 所以从主进程这里拿一份过去，两边保证是同一套数字。
+   */
+  ipcMain.handle('app:connectPolicy', () => wrap(() => CONNECT_POLICY))
+
   /* ---------- 服务器端操作日志 ---------- */
   ipcMain.handle('log:list', (_e, sid: string) => wrap(async () => need(sid).log.list()))
 
@@ -240,8 +291,41 @@ function registerIpc(): void {
     )
   )
 
+  /**
+   * 关闭进程（Perl 后台与传输层共用）。
+   * 关闭前先把启动信息记进「已关闭运行的进程」，否则杀完就再也拿不到它的命令行，
+   * 想重新运行只能靠回忆。sshd 的保护在 killAndRemember 里统一拦。
+   */
   ipcMain.handle('perl:kill', (_e, sid: string, pid: number) =>
-    logged(sid, 'KILL', `pid ${pid}`, () => killPerl(need(sid).shell, pid))
+    logged(sid, 'KILL', `pid ${pid}`, () => killAndRemember(need(sid).shell, keyOf(sid), pid))
+  )
+
+  /* ---------- 传输层：关闭进程 ---------- */
+  ipcMain.handle('net:kill', (_e, sid: string, pid: number) =>
+    logged(sid, 'KILL', `端口进程 pid ${pid}`, () => killAndRemember(need(sid).shell, keyOf(sid), pid))
+  )
+
+  /* ---------- 已关闭运行的进程 ---------- */
+  ipcMain.handle('closed:list', (_e, sid: string) => wrap(() => listClosed(keyOf(sid))))
+
+  ipcMain.handle('closed:run', (_e, sid: string, id: string) =>
+    logged(sid, 'RUN', `重新运行已关闭进程 ${id}`, async () => {
+      const res = await relaunch(need(sid).shell, keyOf(sid), id)
+      if (!res.alive) {
+        throw new Error(
+          `进程 ${res.pid} 启动后立刻退出了。` + (res.output ? `\n启动日志：\n${res.output}` : '')
+        )
+      }
+      return res
+    })
+  )
+
+  ipcMain.handle('closed:remove', (_e, sid: string, id: string) =>
+    wrap(() => ({ removed: removeClosed(keyOf(sid), id) }))
+  )
+
+  ipcMain.handle('closed:clear', (_e, sid: string) =>
+    wrap(() => ({ removed: clearClosed(keyOf(sid)) }))
   )
 
   ipcMain.handle('perl:diag', (_e, sid: string) => wrap(() => diagnosePerl(need(sid).shell)))
@@ -351,20 +435,22 @@ function registerIpc(): void {
     )
   )
 
-  ipcMain.handle('sftp:readText', (_e, sid: string, p: string) =>
-    logged(sid, 'OPEN', p, () => need(sid).sftp.readText(p))
+  /* 打开文本准备编辑：双击每个文件都会先走一次（用来判断是不是二进制），
+     属于纯粹的读操作，不写进操作日志 —— 否则日志会被一次浏览刷屏。 */
+  ipcMain.handle('sftp:openText', (_e, sid: string, p: string) =>
+    wrap(() => need(sid).sftp.openText(p))
   )
-
-  ipcMain.handle('sftp:writeText', (_e, sid: string, p: string, content: string) =>
-    logged(
-      sid,
-      'SAVE',
-      p,
-      () => need(sid).sftp.writeText(p, content),
-      () => `${Buffer.byteLength(content, 'utf8')} 字节`
-    )
+  ipcMain.handle(
+    'sftp:writeText',
+    (_e, sid: string, p: string, content: string, meta: TextMeta) =>
+      logged(
+        sid,
+        'SAVE',
+        p,
+        () => need(sid).sftp.writeText(p, content, meta),
+        () => `${Buffer.byteLength(content, 'utf8')} 字节（按 ${meta.encoding} 编码写回）`
+      )
   )
-
   ipcMain.handle('sftp:createFile', (_e, sid: string, p: string) =>
     logged(sid, 'TOUCH', p, async () => {
       const sftp = need(sid).sftp

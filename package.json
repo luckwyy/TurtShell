@@ -1,6 +1,6 @@
 {
   "name": "remote-file-manager",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "SFTP 远程文件管理器",
   "main": "./out/main/index.js",
   "author": "",
@@ -19,6 +19,7 @@
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
+    "iconv-lite": "^0.7.3",
     "ssh2": "^1.17.0",
     "ssh2-sftp-client": "^12.1.1"
   },

@@ -2,6 +2,21 @@ import SftpClient from 'ssh2-sftp-client'
 import fs from 'node:fs'
 import os from 'node:os'
 import nodePath from 'node:path'
+import { CONNECT_CANCEL_MSG, CONNECT_TIMEOUT_MS, CONNECT_TIMEOUT_MSG } from '../shared/connect'
+import { decodeText, encodeText, sniffText, type Eol, type TextEncoding, type TextMeta } from './textprobe'
+
+/**
+ * 打开文件准备编辑的结果。
+ * text 为 false 时 content 一定是空串，reason 说明为什么不能编辑（二进制 / 太大）。
+ */
+export interface OpenTextResult {
+  text: boolean
+  reason?: string
+  size: number
+  encoding: TextEncoding
+  eol: Eol
+  content: string
+}
 
 export interface ConnectOptions {
   host: string
@@ -112,6 +127,13 @@ function translateError(err: unknown): string {
 
 export class SftpService {
   private client: SftpClient | null = null
+  /**
+   * 撤销原因：外部（渲染层倒计时归零、用户点取消）要求放弃这次连接。
+   * 记下来是为了报错时能说清是「我们主动撤销的」，而不是笼统的连接失败。
+   */
+  private abortReason: string | null = null
+  /** connect() 等待期间用来立即掐断的回调 */
+  private abortHook: (() => void) | null = null
   private emit: (p: TransferProgress) => void
   private seq = 0
 
@@ -128,21 +150,79 @@ export class SftpService {
     return this.client
   }
 
+  /**
+   * 撤销一次正在进行的连接。
+   *
+   * 倒计时归零或用户点「取消连接」时由主进程调用。
+   * 掐掉底层 socket，让等待中的 connect() 立刻以 reason 收场。
+   */
+  abortConnect(reason: string): void {
+    if (this.abortReason) return
+    this.abortReason = reason
+    this.abortHook?.()
+  }
+
   async connect(opts: ConnectOptions): Promise<void> {
     await this.disconnect()
+    // 撤销指令可能比 connect() 早到一步（比如渲染层秒数先归零）
+    if (this.abortReason) throw new Error(this.abortReason)
+
     const c = new SftpClient('remote-file-manager')
+    /** 「是我们主动掐的」——有它才报撤销类的话，而不是翻译后的连接错误 */
+    let reason: string | null = null
+
+    const kill = (why: string): void => {
+      reason = why
+      try {
+        // 握手没完成时 ssh2 还没有可用的 end()，只能 destroy 掉底层 socket
+        c.client?.destroy?.()
+      } catch {
+        /* ignore */
+      }
+    }
+
     try {
-      await c.connect({
-        host: opts.host,
-        port: opts.port,
-        username: opts.username,
-        password: opts.password,
-        readyTimeout: 20000,
-        retries: 0,
-        // 每 15 秒发一次 SSH keepalive，连续 3 次无响应（约 45 秒）判定链路已死。
-        // 既能防止路由器/NAT 因长时间无流量回收会话，也能及时发现自己掉线。
-        keepaliveInterval: 15000,
-        keepaliveCountMax: 3
+      await new Promise<void>((resolve, reject) => {
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const finish = (ok: boolean, err?: unknown): void => {
+          if (settled) return
+          settled = true
+          if (timer) clearTimeout(timer)
+          if (ok) resolve()
+          else reject(err instanceof Error ? err : new Error(String(err)))
+        }
+
+        // 总预算 30 秒。ssh2 的 readyTimeout 只管 TCP 建连 + 握手，
+        // SFTP 子系统协商那一步它管不着，得在外面再兜一层底。
+        timer = setTimeout(() => {
+          kill(CONNECT_TIMEOUT_MSG)
+          finish(false, new Error(CONNECT_TIMEOUT_MSG))
+        }, CONNECT_TIMEOUT_MS)
+
+        // 外部撤销（倒计时归零、用户点取消）走这里
+        this.abortHook = (): void => {
+          kill(this.abortReason ?? CONNECT_CANCEL_MSG)
+          finish(false, new Error(reason ?? CONNECT_CANCEL_MSG))
+        }
+
+        c.connect({
+          host: opts.host,
+          port: opts.port,
+          username: opts.username,
+          password: opts.password,
+          // 比外层预算大 5 秒：让 30 秒这道总闸统一接管超时报错，
+          // 免得握手超时先触发，倒计时还没走完就跳出另一套说法
+          readyTimeout: CONNECT_TIMEOUT_MS + 5000,
+          retries: 0,
+          // 每 15 秒发一次 SSH keepalive，连续 3 次无响应（约 45 秒）判定链路已死。
+          // 既能防止路由器/NAT 因长时间无流量回收会话，也能及时发现自己掉线。
+          keepaliveInterval: 15000,
+          keepaliveCountMax: 3
+        }).then(
+          () => finish(true),
+          (e) => finish(false, e)
+        )
       })
     } catch (err) {
       try {
@@ -150,8 +230,10 @@ export class SftpService {
       } catch {
         /* ignore */
       }
-      throw new Error(translateError(err))
+      this.abortHook = null
+      throw new Error(reason ?? translateError(err))
     }
+    this.abortHook = null
     this.client = c
   }
 
@@ -238,30 +320,65 @@ export class SftpService {
   /** 在线编辑允许的最大文件尺寸 */
   static readonly MAX_EDIT_BYTES = 2 * 1024 * 1024
 
-  async readText(
-    remotePath: string
-  ): Promise<{ content: string; size: number; utf8: boolean }> {
+  /**
+   * 打开文件准备编辑。
+   *
+   * 不靠扩展名判断「是不是文本」——.conf / .ini / .env / .sh 都是文本，
+   * 反过来 .bin / .dat 也可能是。这里读出来按字节判断，判不出来就明确告诉调用方
+   * 「这是二进制，去下载吧」，而不是硬塞进编辑器让用户看到一屏乱码再存坏它。
+   *
+   * 同时把编码与换行风格一并带回去，保存时按原样写回（见 writeText）。
+   */
+  async openText(remotePath: string): Promise<OpenTextResult> {
     const c = this.need()
     const st = await c.stat(remotePath)
     const size = typeof st.size === 'number' ? st.size : 0
+    // 太大就不读了：读进来也编辑不动，还占内存
     if (size > SftpService.MAX_EDIT_BYTES) {
-      throw new Error(
-        `文件大小 ${(size / 1024 / 1024).toFixed(2)} MB，超过 2 MB 在线编辑上限，请先下载到本地修改`
-      )
+      return {
+        text: false,
+        reason: `文件 ${(size / 1024 / 1024).toFixed(2)} MB，超过 2 MB 在线编辑上限`,
+        size,
+        encoding: 'utf-8',
+        eol: 'lf',
+        content: ''
+      }
     }
+    if (size === 0) {
+      return { text: true, size, encoding: 'utf-8', eol: 'lf', content: '' }
+    }
+
     const raw = await c.get(remotePath)
     const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw))
-    let utf8 = true
-    try {
-      new TextDecoder('utf-8', { fatal: true }).decode(buf)
-    } catch {
-      utf8 = false
+    const meta = sniffText(buf)
+    if (!meta.text) {
+      return {
+        text: false,
+        reason: meta.reason ?? '不是文本文件',
+        size,
+        encoding: meta.encoding,
+        eol: meta.eol,
+        content: ''
+      }
     }
-    return { content: buf.toString('utf8').replace(/^\uFEFF/, ''), size, utf8 }
+    return {
+      text: true,
+      size,
+      encoding: meta.encoding,
+      eol: meta.eol,
+      content: decodeText(buf, meta)
+    }
   }
 
-  async writeText(remotePath: string, content: string): Promise<void> {
-    await this.need().put(Buffer.from(content, 'utf8'), remotePath)
+  /**
+   * 按打开时的编码与换行风格写回。
+   *
+   * 少了这一步就会出现「只是想改一行配置，结果整个文件的编码/换行被换掉」：
+   * GBK 的配置文件存成 UTF-8 之后服务读不了，CRLF 存成 LF 之后
+   * 某些脚本（尤其是 Windows 传上去的 .sh）会直接跑不起来。
+   */
+  async writeText(remotePath: string, content: string, meta: TextMeta): Promise<void> {
+    await this.need().put(encodeText(content, meta), remotePath)
   }
 
   async createEmptyFile(remotePath: string): Promise<void> {

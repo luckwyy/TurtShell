@@ -56,8 +56,70 @@ const logs = [
 
 const ok = (data: unknown) => Promise.resolve({ ok: true, data })
 
+/**
+ * 造一条 Perl 进程记录（字段与主进程 listPerl 对齐：九列要用的都在）。
+ * 显式列出来而不是随便给几个字段，是为了在字段改名时能立刻发现漏改。
+ */
+function proc(o: {
+  pid: number
+  ppid: number
+  file: string
+  ports: string
+  uptime?: string
+}): Record<string, unknown> {
+  const dir = o.file.includes('lottery') ? '/root/lottery' : o.file.includes('expend') ? '/root/expend' : '/root/chat'
+  return {
+    pid: o.pid,
+    ppid: o.ppid,
+    file: o.file,
+    path: `${dir}/${o.file}`,
+    proc: o.file,
+    cmd: `perl ${o.file}`,
+    ports: o.ports,
+    proto: 'TCP',
+    addr: '0.0.0.0',
+    user: 'root',
+    daemon: true,
+    uptime: o.uptime ?? '66天 11小时',
+    tty: '?'
+  }
+}
+
 const impl: Record<string, (...a: unknown[]) => unknown> = {
-  list: () => ok(entries),
+  list: (sid: unknown, dir: unknown) => {
+    // 可变目录内容：window.__dirs 存着「路径 → 条目」，
+    // 验收脚本改它就能模拟服务器上目录内容变了（比如右边新建了文件夹）。
+    const w = window as unknown as {
+      __dirs?: Record<string, unknown[]>
+      __listCalls?: string[]
+    }
+    const d = String(dir ?? '/')
+    w.__listCalls = (w.__listCalls ?? []).concat(d)
+    // 必须返回副本：真实 IPC 每次拿到的都是新对象，
+    // 直接返回同一引用的话 Vue 认为数据没变，列表不会重渲染。
+    if (w.__dirs && w.__dirs[d]) return ok(w.__dirs[d].slice())
+    return ok(entries)
+  },  /** 新建文件夹：往可变目录里塞一项 */
+  mkdir: (sid: unknown, path: unknown) => {
+    const w = window as unknown as { __dirs?: Record<string, unknown[]> }
+    const full = String(path ?? '')
+    const i = full.lastIndexOf('/')
+    const parent = i <= 0 ? '/' : full.slice(0, i)
+    const name = full.slice(i + 1)
+    if (w.__dirs) {
+      const arr = w.__dirs[parent] ?? (w.__dirs[parent] = [])
+      arr.push({
+        name,
+        type: 'd',
+        size: 0,
+        modifyTime: Date.now(),
+        modifyText: '2026-11-30 00:00',
+        isDir: true,
+        rights: 'drwxr-xr-x'
+      })
+    }
+    return ok(null)
+  },
   appVersion: () => ok({ version: '0.2.3', electron: '45.5.0' }),
   logList: () =>
     ok({
@@ -71,26 +133,114 @@ const impl: Record<string, (...a: unknown[]) => unknown> = {
     ok({ content: LOG_LINES.join('\n') + '\n', size: logs[0].size, truncated: false }),
   perlList: () =>
     ok([
-      { pid: 252253, file: 'lottery.pl', cmd: 'lottery.pl', ports: '10068', daemon: true, uptime: '354天 5小时', tty: '?' },
-      { pid: 252254, file: 'lottery.pl', cmd: 'lottery.pl', ports: '10068', daemon: true, uptime: '354天 5小时', tty: '?' },
-      { pid: 2568511, file: 'expend4_client.pl', cmd: 'expend4_client.pl', ports: '9098', daemon: true, uptime: '66天 11小时', tty: '?' },
-      { pid: 2593052, file: 'expend4_client.pl', cmd: 'expend4_client.pl', ports: '9098', daemon: true, uptime: '62天 22小时', tty: '?' },
-      { pid: 3066831, file: 'chat_server.pl', cmd: 'perl chat_server.pl', ports: '9009', daemon: true, uptime: '8分 23秒', tty: '?' }
+      proc({ pid: 252253, ppid: 1, file: 'lottery.pl', ports: '10068' }),
+      proc({ pid: 252254, ppid: 252253, file: 'lottery.pl', ports: '10068' }),
+      proc({ pid: 2568511, ppid: 1, file: 'expend4_client.pl', ports: '9098' }),
+      proc({ pid: 2593052, ppid: 1, file: 'expend4_client.pl', ports: '9098' }),
+      proc({ pid: 3066831, ppid: 1, file: 'chat_server.pl', ports: '9009', uptime: '8分 23秒' })
     ]),
+  /* ---------- 删除 / 移动 / 复制（批量操作用例要能数出调了几次） ---------- */
+  remove: (sid: unknown, p: unknown, isDir: unknown) => {
+    const w = window as unknown as { __removes?: unknown[] }
+    w.__removes = (w.__removes ?? []).concat([{ sid, path: String(p), isDir }])
+    return ok(null)
+  },
+  moveEntry: (sid: unknown, from: unknown, destDir: unknown) => {
+    const w = window as unknown as { __moves?: unknown[] }
+    w.__moves = (w.__moves ?? []).concat([{ sid, from: String(from), destDir: String(destDir) }])
+    return ok(String(destDir))
+  },
+  copyEntry: (sid: unknown, from: unknown, destDir: unknown) => {
+    const w = window as unknown as { __copies?: unknown[] }
+    w.__copies = (w.__copies ?? []).concat([{ sid, from: String(from), destDir: String(destDir) }])
+    return ok(String(destDir))
+  },
+  /* ---------- 在线编辑：打开（判断文本 + 编码）、保存 ---------- */
+  openText: (sid: unknown, p: unknown) => {
+    const w = window as unknown as {
+      __texts?: Record<string, { content: string; encoding?: string; eol?: string; binary?: boolean }>
+      __openTexts?: string[]
+    }
+    const path = String(p ?? '')
+    w.__openTexts = (w.__openTexts ?? []).concat(path)
+    const f = (w.__texts ?? {})[path]
+    if (!f) return ok({ text: true, size: 12, encoding: 'utf-8', eol: 'lf', content: 'default\n' })
+    if (f.binary) {
+      return ok({ text: false, reason: '文件内容不是文本（按二进制处理）', size: 99, encoding: 'utf-8', eol: 'lf', content: '' })
+    }
+    return ok({
+      text: true,
+      size: f.content.length,
+      encoding: f.encoding ?? 'utf-8',
+      eol: f.eol ?? 'lf',
+      content: f.content
+    })
+  },
+  writeText: (sid: unknown, p: unknown, content: unknown, meta: unknown) => {
+    const w = window as unknown as { __writes?: unknown[] }
+    w.__writes = (w.__writes ?? []).concat([{ sid, path: String(p), content: String(content), meta }])
+    return ok(null)
+  },
+  /* ---------- 关闭进程（传输层） ---------- */
+  netKill: (sid: unknown, pid: unknown) => {
+    const w = window as unknown as { __netKills?: unknown[] }
+    w.__netKills = (w.__netKills ?? []).concat([{ sid, pid }])
+    return ok({
+      ok: true,
+      killed: [Number(pid)],
+      children: [],
+      survivors: [],
+      record: {
+        id: 'r1',
+        at: Date.now(),
+        pid: Number(pid),
+        sockets: [{ port: 9098, proto: 'TCP', addr: '0.0.0.0' }],
+        file: '/root/expend/expend4_client.pl',
+        cmd: 'expend4_client.pl',
+        cwd: '/root/expend',
+        runCommand: "cd '/root/expend' && { nohup 'expend4_client.pl' > '/tmp/rfm-restart-r1.log' 2>&1 < /dev/null & echo \"__PID__:$!\"; }",
+        relaunchable: true
+      }
+    })
+  },
+  /* ---------- 已关闭运行的进程 ---------- */
+  closedList: () => {
+    const w = window as unknown as { __closed?: unknown[] }
+    return ok(w.__closed ?? [])
+  },
+  closedRun: (sid: unknown, id: unknown) => {
+    const w = window as unknown as { __closed?: { id: string }[]; __closedRuns?: unknown[] }
+    w.__closedRuns = (w.__closedRuns ?? []).concat([{ sid, id }])
+    // 与真实行为一致：起来之后记录被删掉
+    w.__closed = (w.__closed ?? []).filter((r) => r.id !== String(id))
+    return ok({ pid: 4001234, alive: true, output: '' })
+  },
+  closedRemove: (sid: unknown, id: unknown) => {
+    const w = window as unknown as { __closed?: { id: string }[] }
+    const before = (w.__closed ?? []).length
+    w.__closed = (w.__closed ?? []).filter((r) => r.id !== String(id))
+    return ok({ removed: before !== (w.__closed ?? []).length })
+  },
+  closedClear: () => {
+    const w = window as unknown as { __closed?: unknown[] }
+    const n = (w.__closed ?? []).length
+    w.__closed = []
+    return ok({ removed: n })
+  },
   netList: () =>
     ok({
       source: 'ss -tlnp + ss -ulnp',
       restricted: false,
       // 刻意造出三种容易出错的情形：同端口 TCP+UDP 并存（53）、同 socket 双进程（10068）、IPv6 的 UDP（546）
       rows: [
-        { port: 22, addr: '0.0.0.0', proto: 'TCP', pid: 901, ppid: 1, proc: 'sshd', file: '/usr/sbin/sshd', user: 'root', uptime: '400天', cmd: 'sshd -D' },
-        { port: 53, addr: '0.0.0.0', proto: 'TCP', pid: 1201, ppid: 1, proc: 'dnsmasq', file: '/usr/sbin/dnsmasq', user: 'nobody', uptime: '12天', cmd: 'dnsmasq -k' },
-        { port: 53, addr: '0.0.0.0', proto: 'UDP', pid: 1201, ppid: 1, proc: 'dnsmasq', file: '/usr/sbin/dnsmasq', user: 'nobody', uptime: '12天', cmd: 'dnsmasq -k' },
-        { port: 68, addr: '0.0.0.0', proto: 'UDP', pid: 702, ppid: 1, proc: 'dhclient', file: '/sbin/dhclient', user: 'root', uptime: '31天', cmd: 'dhclient -4 eth0' },
-        { port: 546, addr: '[::]', proto: 'UDP6', pid: 703, ppid: 1, proc: 'dhclient', file: '/sbin/dhclient', user: 'root', uptime: '31天', cmd: 'dhclient -6 eth0' },
-        { port: 9098, addr: '0.0.0.0', proto: 'TCP', pid: 2568511, ppid: 1, proc: 'expend4_client.pl', file: '/root/expend/expend4_client.pl', user: 'root', uptime: '66天', cmd: 'expend4_client.pl' },
-        { port: 10068, addr: '0.0.0.0', proto: 'TCP', pid: 252253, ppid: 1, proc: 'lottery.pl', file: '/root/lottery/lottery.pl', user: 'root', uptime: '354天', cmd: 'lottery.pl' },
-        { port: 10068, addr: '0.0.0.0', proto: 'TCP', pid: 252254, ppid: 252253, proc: 'lottery.pl', file: '/root/lottery/lottery.pl', user: 'root', uptime: '354天', cmd: 'lottery.pl' }
+        { port: 22, addr: '0.0.0.0', proto: 'TCP', pid: 901, ppid: 1, proc: 'sshd', file: '/usr/sbin/sshd', user: 'root', uptime: '400天', daemon: true, cmd: 'sshd -D' },
+        { port: 53, addr: '0.0.0.0', proto: 'TCP', pid: 1201, ppid: 1, proc: 'dnsmasq', file: '/usr/sbin/dnsmasq', user: 'nobody', uptime: '12天', daemon: true, cmd: 'dnsmasq -k' },
+        { port: 53, addr: '0.0.0.0', proto: 'UDP', pid: 1201, ppid: 1, proc: 'dnsmasq', file: '/usr/sbin/dnsmasq', user: 'nobody', uptime: '12天', daemon: true, cmd: 'dnsmasq -k' },
+        { port: 68, addr: '0.0.0.0', proto: 'UDP', pid: 702, ppid: 1, proc: 'dhclient', file: '/sbin/dhclient', user: 'root', uptime: '31天', daemon: true, cmd: 'dhclient -4 eth0' },
+        { port: 546, addr: '[::]', proto: 'UDP6', pid: 703, ppid: 1, proc: 'dhclient', file: '/sbin/dhclient', user: 'root', uptime: '31天', daemon: true, cmd: 'dhclient -6 eth0' },
+        { port: 9098, addr: '0.0.0.0', proto: 'TCP', pid: 2568511, ppid: 1, proc: 'expend4_client.pl', file: '/root/expend/expend4_client.pl', user: 'root', uptime: '66天', daemon: true, cmd: 'expend4_client.pl' },
+        { port: 10068, addr: '0.0.0.0', proto: 'TCP', pid: 252253, ppid: 1, proc: 'lottery.pl', file: '/root/lottery/lottery.pl', user: 'root', uptime: '354天', daemon: true, cmd: 'lottery.pl' },
+        { port: 10068, addr: '0.0.0.0', proto: 'TCP', pid: 252254, ppid: 252253, proc: 'lottery.pl', file: '/root/lottery/lottery.pl', user: 'root', uptime: '354天', daemon: true, cmd: 'lottery.pl' }
       ]
     }),
   pathForFile: () => '/tmp/x',
@@ -135,7 +285,42 @@ const impl: Record<string, (...a: unknown[]) => unknown> = {
     const w = window as unknown as { __connects?: unknown[] }
     w.__connects = (w.__connects ?? []).concat([{ sid, ...(opts as object) }])
     const label = (opts as { label?: string } | undefined)?.label ?? '模拟服务器'
+    // window.__connectHang 为真时，模拟「连不上」：
+    // connect 一直挂着不返回，直到渲染层发来撤销指令。
+    const w2 = window as unknown as { __connectHang?: boolean; __connectWaiters?: { reject: (e: unknown) => void }[] }
+    if (w2.__connectHang) {
+      return new Promise((resolve) => {
+        w2.__connectWaiters = w2.__connectWaiters ?? []
+        w2.__connectWaiters.push({ resolve })
+      })
+    }
     return ok({ label })
+  },
+  /** 撤销正在进行的连接：让挂起的 connect 返回一个失败结果 */
+  cancelConnect: (sid: unknown, reason: unknown) => {
+    const w = window as unknown as {
+      __cancels?: { sid: unknown; reason: unknown }[]
+      __connectWaiters?: { resolve: (v: unknown) => void }[]
+    }
+    w.__cancels = (w.__cancels ?? []).concat([{ sid, reason }])
+    const waiters = w.__connectWaiters ?? []
+    w.__connectWaiters = []
+    for (const it of waiters) {
+      // 和真实 IPC 一致：返回失败信封，不是抛异常
+      it.resolve({ ok: false, error: String(reason ?? '') })
+    }
+    return ok(null)
+  },
+  /** 连接策略：倒计时秒数与提示文案 */
+  connectPolicy: () => {
+    // window.__timeoutSec 可覆盖倒计时秒数：验收脚本不用真等 30 秒
+    const w = window as unknown as { __timeoutSec?: number }
+    const sec = typeof w.__timeoutSec === 'number' ? w.__timeoutSec : 30
+    return ok({
+      timeoutSec: sec,
+      timeoutMsg: `连接超时：${sec} 秒内没有连上服务器，本次连接已撤销`,
+      cancelMsg: '已取消本次连接'
+    })
   },
   saveConnection: (conn: unknown) => {
     const w = window as unknown as { __saved?: unknown[] }
