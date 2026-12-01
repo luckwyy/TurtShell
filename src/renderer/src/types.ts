@@ -19,7 +19,8 @@ export interface TransferProgress {
   total: number
   transferred: number
   /** queued：已在队列中等待（批量下载超过并发上限时） */
-  status: 'queued' | 'running' | 'done' | 'error'
+  /** cancelled：用户主动取消（不是失败） */
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled'
   error?: string
   startedAt: number
   /** 本地落点（下载完成后可定位） */
@@ -119,6 +120,28 @@ export interface ProcSocket {
   addr: string
 }
 
+/** 端口快照里的一个监听者（主进程按它判断记录是否已恢复 / 冲突） */
+export interface SocketOwner {
+  port: number
+  proto: string
+  addr: string
+  pid: number
+  proc: string
+  file: string
+}
+
+/** 记录状态：free = 原端口空着，可运行；conflict = 原端口被别人占着 */
+export type ClosedState = 'free' | 'conflict'
+
+/** conflict 时占着原端口的进程 */
+export interface Occupier {
+  pid: number
+  proc: string
+  file: string
+  port: number
+  proto: string
+}
+
 /**
  * 「已关闭运行的进程」里的一条记录。
  *
@@ -135,6 +158,16 @@ export interface ClosedProc {
   cwd: string
   runCommand: string
   relaunchable: boolean
+  /** 主进程按实时端口快照算出来的状态 */
+  state?: ClosedState
+  /** conflict 时：谁占着原端口 */
+  occupiedBy?: Occupier[]
+}
+
+/** 已关闭进程列表：records 仍需展示；recovered 是已被自动清理的（服务已在运行） */
+export interface ClosedListResult {
+  records: ClosedProc[]
+  recovered: ClosedProc[]
 }
 
 /** 关闭进程的结果：kill 是过程，record 是记下来的重跑依据 */

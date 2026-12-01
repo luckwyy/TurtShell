@@ -130,6 +130,27 @@ export interface ProcSocket {
   addr: string
 }
 
+/** 端口快照里的一个监听者 */
+export interface SocketOwner {
+  port: number
+  proto: string
+  addr: string
+  pid: number
+  proc: string
+  file: string
+}
+
+/** 记录当前的状态：free = 端口空着可运行；conflict = 端口被别人占了 */
+export type ClosedState = 'free' | 'conflict'
+
+export interface Occupier {
+  pid: number
+  proc: string
+  file: string
+  port: number
+  proto: string
+}
+
 /** 「已关闭运行的进程」里的一条记录 */
 export interface ClosedProc {
   id: string
@@ -143,6 +164,16 @@ export interface ClosedProc {
   runCommand: string
   /** 连命令行都没读到就没法重跑 */
   relaunchable: boolean
+  /** 当前状态（由主进程按实时端口快照算出来） */
+  state?: ClosedState
+  /** conflict 时：占着原端口的是谁 */
+  occupiedBy?: Occupier[]
+}
+
+/** 已关闭进程列表：records 是仍需展示的，recovered 是已自动清理的 */
+export interface ClosedListResult {
+  records: ClosedProc[]
+  recovered: ClosedProc[]
 }
 
 /** 关闭进程的结果：kill 是过程，record 是记下来的重跑依据 */
@@ -296,6 +327,11 @@ const api = {
   /* ---------- 批量下载（每会话最多 5 个并行，其余排队） ---------- */
   pickDownloadFolder: () =>
     ipcRenderer.invoke('download:pickFolder') as Promise<Envelope<string | null>>,
+  /** 取消一条传输任务（排队中或进行中都可以） */
+  cancelTransfer: (sid: string, taskId: string) =>
+    ipcRenderer.invoke('transfer:cancel', sid, taskId) as Promise<
+      Envelope<{ cancelled: boolean; wasQueued: boolean }>
+    >,
   downloadBatch: (
     sid: string,
     items: { path: string; isDir: boolean }[],
@@ -338,7 +374,7 @@ const api = {
     ipcRenderer.invoke('net:kill', sid, pid) as Promise<Envelope<ProcKillResult>>,
   /* ---------- 已关闭运行的进程 ---------- */
   closedList: (sid: string) =>
-    ipcRenderer.invoke('closed:list', sid) as Promise<Envelope<ClosedProc[]>>,
+    ipcRenderer.invoke('closed:list', sid) as Promise<Envelope<ClosedListResult>>,
   closedRun: (sid: string, id: string) =>
     ipcRenderer.invoke('closed:run', sid, id) as Promise<
       Envelope<{ pid: number; alive: boolean; output: string }>

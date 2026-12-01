@@ -60,16 +60,34 @@ function timeOf(ts: number): string {
   return new Date(ts).toLocaleString('zh-CN', { hour12: false })
 }
 
+/**
+ * 刷新列表。
+ *
+ * 主进程会顺手做一件重要的事：按**实时端口快照**判断每条记录还成不成立。
+ * 如果用户没用「一键运行」而是自己在终端里把服务起了回来（原端口又被同一个文件监听），
+ * 这条记录的目标已经达成，主进程会把它删掉并告诉我们（recovered）——
+ * 不这么做的话，界面上会一直留着一条「可以运行」的记录，看着像服务还停着。
+ *
+ * 注意这里**不能**用「文件还有进程在跑」来判断：同一个脚本本来就允许起多个实例。
+ * 端口才是排他的那个信号。
+ */
 async function refresh(silent = false): Promise<void> {
   if (!silent) loading.value = true
   const res = await window.api.closedList(sid)
   loading.value = false
-  if (res.ok) {
-    rows.value = res.data
-    errMsg.value = ''
-    lastAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-  } else {
+  if (!res.ok) {
     errMsg.value = res.error
+    return
+  }
+  rows.value = res.data.records
+  errMsg.value = ''
+  lastAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+
+  const recovered = res.data.recovered
+  if (recovered.length > 0) {
+    const names = recovered.slice(0, 3).map((r) => shortPath(r.file)).join('、')
+    const more = recovered.length > 3 ? ` 等 ${recovered.length} 条` : ''
+    okMsg.value = `检测到 ${names}${more} 已在运行（原端口已被同一程序重新监听），已自动移除这些记录。`
   }
 }
 
@@ -79,8 +97,22 @@ async function refresh(silent = false): Promise<void> {
  * 成功后这一行自动消失：记录的作用是「把被关掉的东西找回来」，
  * 已经跑起来了就不该继续占着列表。
  */
+/** 冲突说明：谁占着原端口 */
+function conflictText(r: ClosedProc): string {
+  const list = r.occupiedBy ?? []
+  if (list.length === 0) return '原端口已被占用，无法一键运行'
+  const ports = [...new Set(list.map((o) => `${o.port}/${o.proto}`))].join('、')
+  const who = [...new Set(list.map((o) => `${o.proc}（PID ${o.pid}）`))].join('、')
+  return `端口 ${ports} 已被 ${who} 占用，现在启动会因端口冲突失败`
+}
+
 async function run(r: ClosedProc): Promise<void> {
   if (running.value) return
+  // 按钮已置灰，这里再挡一次：轮询与点击之间有间隙，快照可能刚变
+  if (r.state === 'conflict') {
+    errMsg.value = conflictText(r)
+    return
+  }
   running.value = r.id
   errMsg.value = ''
   okMsg.value = ''
@@ -240,6 +272,7 @@ const count = computed(() => rows.value.length)
             <tr class="closed-row">
               <td class="col-tport">
                 <b>{{ portsOf(r) }}</b>
+                <span v-if="r.state === 'conflict'" class="warn-chip" :title="conflictText(r)">⚠</span>
               </td>
               <td class="col-tproto">{{ protoOf(r) }}</td>
               <td class="col-taddr" :title="addrOf(r)">{{ addrOf(r) }}</td>
@@ -249,11 +282,13 @@ const count = computed(() => rows.value.length)
               <td class="col-tact">
                 <button
                   class="btn sm primary"
-                  :disabled="!r.relaunchable || !!running"
+                  :disabled="!r.relaunchable || !!running || r.state === 'conflict'"
                   :title="
-                    r.relaunchable
-                      ? `按关闭前的命令重新运行（工作目录 ${r.cwd}）`
-                      : '关闭时没能读到它的命令行，无法一键重跑'
+                    r.state === 'conflict'
+                      ? conflictText(r)
+                      : r.relaunchable
+                        ? `按关闭前的命令重新运行（工作目录 ${r.cwd}）`
+                        : '关闭时没能读到它的命令行，无法一键重跑'
                   "
                   @click="run(r)"
                 >
@@ -270,6 +305,7 @@ const count = computed(() => rows.value.length)
                   <span class="closed-cmd-time">{{ timeOf(r.at) }}</span>
                   <code>{{ r.runCommand || '（没有可执行命令）' }}</code>
                 </div>
+                <div v-if="r.state === 'conflict'" class="closed-warn">⚠ {{ conflictText(r) }}</div>
               </td>
             </tr>
           </template>

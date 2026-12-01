@@ -65,6 +65,26 @@ export class DownloadQueue {
     return created
   }
 
+  /**
+   * 取消一条任务。
+   *
+   * 两种情况分开处理，语义完全不同：
+   *  - 还在排队 → 直接从队列里摘掉，它根本没开始，不会占用任何东西；
+   *  - 正在传   → 交给 SftpService 去 destroy 读写流，真正停下来。
+   *
+   * 返回它原本处于哪种状态（没有这条任务则返回 false）。
+   */
+  cancel(id: string): 'queued' | 'running' | false {
+    const i = this.queue.findIndex((j) => j.task.id === id)
+    if (i >= 0) {
+      const [job] = this.queue.splice(i, 1)
+      this.emit({ ...job.task, status: 'cancelled', error: '', current: '' })
+      return 'queued'
+    }
+    // 已经开始跑的：队列里已经没有它了，只能从 service 那边掐流
+    return this.svc.cancelTransfer(id) ? 'running' : false
+  }
+
   /** 清空尚未开始的任务（断开连接时调用，避免把旧连接的任务带到下次） */
   clear(): void {
     for (const job of this.queue) {

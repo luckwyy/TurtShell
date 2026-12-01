@@ -139,6 +139,12 @@ const impl: Record<string, (...a: unknown[]) => unknown> = {
       proc({ pid: 2593052, ppid: 1, file: 'expend4_client.pl', ports: '9098' }),
       proc({ pid: 3066831, ppid: 1, file: 'chat_server.pl', ports: '9009', uptime: '8分 23秒' })
     ]),
+  /* ---------- 取消传输 ---------- */
+  cancelTransfer: (sid: unknown, taskId: unknown) => {
+    const w = window as unknown as { __cancels?: unknown[] }
+    w.__cancels = (w.__cancels ?? []).concat([{ sid, taskId: String(taskId) }])
+    return ok({ cancelled: true, wasQueued: false })
+  },
   /* ---------- 删除 / 移动 / 复制（批量操作用例要能数出调了几次） ---------- */
   remove: (sid: unknown, p: unknown, isDir: unknown) => {
     const w = window as unknown as { __removes?: unknown[] }
@@ -205,8 +211,14 @@ const impl: Record<string, (...a: unknown[]) => unknown> = {
   },
   /* ---------- 已关闭运行的进程 ---------- */
   closedList: () => {
-    const w = window as unknown as { __closed?: unknown[] }
-    return ok(w.__closed ?? [])
+    const w = window as unknown as {
+      __closed?: unknown[]
+      __closedRecovered?: unknown[]
+    }
+    // recovered 只返回一次：与主进程一致（报完就把这些记录删掉了）
+    const recovered = w.__closedRecovered ?? []
+    w.__closedRecovered = []
+    return ok({ records: w.__closed ?? [], recovered })
   },
   closedRun: (sid: unknown, id: unknown) => {
     const w = window as unknown as { __closed?: { id: string }[]; __closedRuns?: unknown[] }
@@ -327,7 +339,7 @@ const impl: Record<string, (...a: unknown[]) => unknown> = {
     w.__saved = (w.__saved ?? []).concat([conn])
     return ok('c1')
   },
-  onTransfer: () => () => {},
+  onTransfer: (cb: (p: unknown) => void) => on('transfer:progress', (p) => cb(p)),
   onLogReady: () => () => {},
   /* ---------- 交互式终端 ---------- */
   termOpen: (sid: unknown, termId: unknown, size: unknown) => {
@@ -422,3 +434,13 @@ const apiProxy = new Proxy(impl, {
   const sid = rec ? String(rec.sid) : 'harness'
   emit('term:exit', { sid, termId: last, code: 0, reason: 'shell' })
 }
+
+/**
+ * 模拟主进程推一条传输进度（用例用来造「进行中 / 排队 / 已取消」各种行）。
+ */
+;(apiProxy as unknown as { __emitTransfer: (p: unknown) => void }).__emitTransfer = (
+  p: unknown
+): void => {
+  emit('transfer:progress', p)
+}
+

@@ -90,6 +90,43 @@ function percent(t: TransferProgress): number {
   return Math.min(99, Math.round((t.transferred / t.total) * 100))
 }
 
+/** 正在发取消请求的任务（防止连点，也用来让按钮立刻变灰） */
+const cancelling = ref<Record<string, boolean>>({})
+
+/**
+ * 取消一条传输。
+ *
+ * 排队中的由主进程直接从队列摘掉，进行中的会 destroy 读写流 ——
+ * 两种都会在几百毫秒内推一条 status='cancelled' 的进度过来。
+ * 这里不乐观改本地状态，但按钮先置灰，避免用户以为没点上而反复点。
+ */
+async function cancelTransfer(t: TransferProgress): Promise<void> {
+  const k = keyOf(t)
+  if (cancelling.value[k]) return
+  cancelling.value[k] = true
+  try {
+    const res = await window.api.cancelTransfer(t.sid ?? '', t.id)
+    if (!res.ok || !res.data.cancelled) {
+      // 已经传完了 / 主进程那边没有任何对应任务：不报错，只把这个按钮复位
+      cancelling.value[k] = false
+    }
+  } catch {
+    cancelling.value[k] = false
+  }
+}
+
+/** 结束了的行：从列表里摘掉（不动磁盘上的文件） */
+function dropRow(t: TransferProgress): void {
+  const k = keyOf(t)
+  transfers.value = transfers.value.filter((x) => keyOf(x) !== k)
+  delete cancelling.value[k]
+}
+
+/** 这条还在跑（或排队），可以取消 */
+function canCancel(t: TransferProgress): boolean {
+  return t.status === 'running' || t.status === 'queued'
+}
+
 function clearDone(): void {
   // 只清掉结束的任务，进行中和排队中的要留住
   transfers.value = transfers.value.filter((t) => t.status === 'running' || t.status === 'queued')
@@ -149,20 +186,46 @@ function nameTitle(t: TransferProgress): string {
           </template>
         </span>
         <span class="transfer-speed">
-          {{ t.status === 'error' || t.status === 'queued' ? '—' : mbs(speeds[keyOf(t)]) }}
+          {{ t.status === 'error' || t.status === 'queued' || t.status === 'cancelled' ? '—' : mbs(speeds[keyOf(t)]) }}
         </span>
         <div class="transfer-bar">
           <i
-            :class="t.status === 'done' ? 'done' : t.status === 'error' ? 'error' : ''"
+            :class="
+              t.status === 'done' ? 'done' : t.status === 'error' ? 'error' : t.status === 'cancelled' ? 'cancelled' : ''
+            "
             :style="{ width: percent(t) + '%' }"
           />
         </div>
         <span class="transfer-pct">
           <template v-if="t.status === 'done'">完成</template>
           <template v-else-if="t.status === 'error'">失败</template>
+          <template v-else-if="t.status === 'cancelled'">已取消</template>
           <template v-else-if="t.status === 'queued'">排队</template>
           <template v-else>{{ percent(t) }}%</template>
         </span>
+
+        <!-- 每条记录都有按钮：还在跑的给「取消」，结束了的给「移除」 -->
+        <button
+          v-if="canCancel(t)"
+          class="btn ghost sm transfer-act"
+          :disabled="!!cancelling[keyOf(t)]"
+          :title="
+            t.status === 'queued'
+              ? '把这条从下载队列里去掉，它还没开始'
+              : '停止这次传输（已传的部分会被丢弃）'
+          "
+          @click="cancelTransfer(t)"
+        >
+          {{ cancelling[keyOf(t)] ? '取消中…' : '取消' }}
+        </button>
+        <button
+          v-else
+          class="btn ghost sm transfer-act"
+          title="从列表里移除这条记录（不影响已下载的文件）"
+          @click="dropRow(t)"
+        >
+          移除
+        </button>
       </div>
     </div>
   </div>

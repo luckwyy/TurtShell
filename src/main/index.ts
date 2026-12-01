@@ -6,8 +6,8 @@ import type { TextMeta } from './textprobe'
 import { RemoteShell } from './remote-exec'
 import { listPerl, runPerl, diagnosePerl, type RunOptions } from './perl'
 import { listPorts } from './net'
-import { killAndRemember, relaunch } from './proc-actions'
-import { clearClosed, listClosed, removeClosed, serverKey } from './closed-store'
+import { killAndRemember, listClosedEvaluated, relaunch } from './proc-actions'
+import { clearClosed, removeClosed, serverKey } from './closed-store'
 import { readSysStatus } from './sysinfo'
 import { readClipboardFiles } from './clipboard-files'
 import type { TerminalHandle, TerminalSize } from './terminal'
@@ -306,7 +306,10 @@ function registerIpc(): void {
   )
 
   /* ---------- 已关闭运行的进程 ---------- */
-  ipcMain.handle('closed:list', (_e, sid: string) => wrap(() => listClosed(keyOf(sid))))
+  // 列表会顺手清掉「端口已被同一程序重新占住」的记录，并把冲突的标出来
+  ipcMain.handle('closed:list', (_e, sid: string) =>
+    wrap(() => listClosedEvaluated(need(sid).shell, keyOf(sid)))
+  )
 
   ipcMain.handle('closed:run', (_e, sid: string, id: string) =>
     logged(sid, 'RUN', `重新运行已关闭进程 ${id}`, async () => {
@@ -513,6 +516,22 @@ function registerIpc(): void {
   )
 
   /* 批量下载：先选保存位置，再按队列执行（每个会话各自 5 个并行） */
+  /**
+   * 取消一条传输任务（下载与上传共用）。
+   *
+   * 排队中的直接出队；正在传的由 SftpService 打断读写流。
+   * 上传任务不在队列里（它是按用户选择顺序直接跑的），所以走同一条入口时
+   * queue.cancel 会落到 service 的 abort 表上。
+   */
+  ipcMain.handle('transfer:cancel', (_e, sid: string, taskId: string) =>
+    wrap(() => {
+      const s = need(sid)
+      if (!taskId) throw new Error('缺少任务标识')
+      const was = s.queue.cancel(taskId)
+      return { cancelled: was !== false, wasQueued: was === 'queued' }
+    })
+  )
+
   ipcMain.handle('download:pickFolder', () =>
     wrap(async () => {
       const res = await dialog.showOpenDialog(mainWindow!, {

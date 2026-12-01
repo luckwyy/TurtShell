@@ -1,4 +1,6 @@
 import SftpClient from 'ssh2-sftp-client'
+import { pipeline } from 'node:stream/promises'
+import type { Readable, Writable } from 'node:stream'
 import fs from 'node:fs'
 import os from 'node:os'
 import nodePath from 'node:path'
@@ -16,6 +18,30 @@ export interface OpenTextResult {
   encoding: TextEncoding
   eol: Eol
   content: string
+}
+
+/**
+ * 流式传输的分块大小。
+ *
+ * 原来用的是 fastGet / fastPut，它们会并发发多个读请求来掩盖 RTT，吞吐略高，
+ * 但**没有任何取消入口**。换成单流之后，靠把 highWaterMark 调大
+ * （一次多带点数据、少几次往返）把这部分差距补回来。
+ * 512KB 在局域网/普通公网上都合适，再大反而会因为单块等待而让进度条一顿一顿的。
+ */
+const CHUNK = 512 * 1024
+
+/**
+ * 传输被用户取消。
+ *
+ * 单独一个类型而不是普通 Error，是因为上层要区别对待：
+ * 取消是**用户的正常动作**，不该按失败处理（不弹错误提示、不清空已传字节、
+ * 也不该把半截文件留在本地/远端）。
+ */
+export class TransferAborted extends Error {
+  constructor() {
+    super('已取消')
+    this.name = 'TransferAborted'
+  }
 }
 
 export interface ConnectOptions {
@@ -43,8 +69,8 @@ export interface TransferProgress {
   direction: 'up' | 'down'
   total: number
   transferred: number
-  /** queued：已在队列中等待（批量下载超过并发上限时） */
-  status: 'queued' | 'running' | 'done' | 'error'
+  /** queued：已在队列中等待（批量下载超过并发上限时）；cancelled：用户主动取消 */
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled'
   error?: string
   startedAt: number
   /** 本地落点：下载完成后用于「打开所在位置」 */
@@ -136,6 +162,14 @@ export class SftpService {
   private abortHook: (() => void) | null = null
   private emit: (p: TransferProgress) => void
   private seq = 0
+  /**
+   * 进行中的传输任务 → 中断函数。
+   *
+   * 为什么需要这个表：`fastGet` / `fastPut` 是阻塞到底的调用，库本身没有取消入口，
+   * 一旦开始就只能等它传完。而用户点「取消」期待的是**立刻停**（尤其是传一个几 GB 的包），
+   * 所以改成自己接读写流，把 destroy 交给这里存着的函数。
+   */
+  private aborts = new Map<string, () => void>()
 
   constructor(emit: (p: TransferProgress) => void) {
     this.emit = emit
@@ -238,6 +272,15 @@ export class SftpService {
   }
 
   async disconnect(): Promise<void> {
+    // 连接都要断了，还挂着的传输不可能完成，先把它们的流放开
+    for (const fn of [...this.aborts.values()]) {
+      try {
+        fn()
+      } catch {
+        /* ignore */
+      }
+    }
+    this.aborts.clear()
     if (this.client) {
       try {
         await this.client.end()
@@ -412,6 +455,88 @@ export class SftpService {
     await c.mkdir(dir, true)
   }
 
+  /* ---------------- 可取消的传输 ---------------- */
+
+  /**
+   * 取消一条进行中的传输。
+   *
+   * 只处理「正在跑」的；还在排队的那种由 DownloadQueue 直接从队列里摘掉，
+   * 根本轮不到这里（也不会占用任何流）。
+   */
+  cancelTransfer(taskId: string): boolean {
+    const fn = this.aborts.get(taskId)
+    if (!fn) return false
+    // 先摘掉再触发：中断函数里如果又回调到这里不会死循环
+    this.aborts.delete(taskId)
+    try {
+      fn()
+    } catch {
+      /* ignore */
+    }
+    return true
+  }
+
+  /** 是否还有可取消的传输（界面轮询用不到，诊断用） */
+  get activeTransfers(): number {
+    return this.aborts.size
+  }
+
+  /**
+   * 把一个流搬到另一个流，过程中可被 cancelTransfer 打断。
+   *
+   * 用流而不是 fastGet / fastPut，就是为了拿到可 destroy 的句柄：
+   * 取消时两端一起 destroy，读不会继续，写不会残留半个文件句柄。
+   *
+   * 结束条件用 `ws` 的 finish / close：源读完时 pipe 会 end 目标流，
+   * 目标流落盘完成才算这条传输真的成功。
+   */
+  private copyStream(
+    taskId: string,
+    rs: NodeJS.ReadableStream & { destroy: (err?: Error) => void },
+    ws: NodeJS.WritableStream & { destroy: (err?: Error) => void },
+    onBytes: (n: number) => void
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false
+      const settle = (err?: Error): void => {
+        if (settled) return
+        settled = true
+        this.aborts.delete(taskId)
+        rs.removeListener('data', onData)
+        if (err) reject(err)
+        else resolve()
+      }
+      const onData = (chunk: Buffer): void => onBytes(chunk.length)
+      rs.on('data', onData)
+
+      const onAbort = (): void => {
+        // 先置位再 destroy：destroy 会以 ERR_STREAM_PREMATURE_CLOSE 结束 pipeline，
+        // 那个错误没有意义，这里已经按「用户取消」定性了
+        settle(new TransferAborted())
+        for (const st of [rs, ws]) {
+          try {
+            st.destroy()
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      this.aborts.set(taskId, onAbort)
+
+      /*
+       * 用 pipeline 而不是手写 pipe + 'close'：
+       * - 手写时「传完」的判据得自己挑，挑 close 在 autoClose:false 时会永远等不到，
+       *   挑 finish 又不保证远端文件句柄已经关掉；
+       * - pipeline 负责「成功时两端都收尾、失败时把所有流销毁」，
+       *   远端写失败（比如磁盘满）也会走到 catch 里，不会静默丢数据。
+       */
+      void pipeline(rs as unknown as Readable, ws as unknown as Writable).then(
+        () => settle(),
+        (err: Error) => settle(err)
+      )
+    })
+  }
+
   /** 上传：支持文件与文件夹（文件夹递归，保留目录结构与空目录） */
   async upload(localPaths: string[], remoteDir: string): Promise<void> {
     const c = this.need()
@@ -436,6 +561,13 @@ export class SftpService {
         task.transferred = task.total
         this.emit({ ...task })
       } catch (err) {
+        if (err instanceof TransferAborted) {
+          task.status = 'cancelled'
+          task.error = ''
+          this.emit({ ...task })
+          // 用户取消了这一项，就不再继续传它后面的同级项
+          break
+        }
         task.status = 'error'
         task.error = translateError(err)
         this.emit({ ...task })
@@ -465,15 +597,23 @@ export class SftpService {
 
     const remoteFile = joinRemote(remoteDir, nodePath.basename(localPath))
     let last = 0
-    await c.fastPut(localPath, remoteFile, {
-      step: (transferred: number) => {
+    const rs = fs.createReadStream(localPath, { highWaterMark: CHUNK })
+    const ws = c.createWriteStream(remoteFile)
+    try {
+      await this.copyStream(task.id, rs, ws, (n) => {
+        task.transferred = base + n
         const now = Date.now()
         if (now - last < 150) return
         last = now
-        task.transferred = base + transferred
         this.emit({ ...task })
+      })
+    } catch (err) {
+      // 上传取消/失败：远端留着的半个文件要删掉，否则下次覆盖前它是个残缺文件
+      if (err instanceof TransferAborted) {
+        await c.delete(remoteFile).catch(() => undefined)
       }
-    })
+      throw err
+    }
     const next = base + st.size
     task.transferred = next
     this.emit({ ...task })
@@ -496,26 +636,49 @@ export class SftpService {
       localPath
     }
     this.emit({ ...task })
+
     let last = 0
     try {
-      await c.fastGet(remotePath, localPath, {
-        step: (transferred: number) => {
-          const now = Date.now()
-          if (now - last < 150) return
-          last = now
-          task.transferred = transferred
-          this.emit({ ...task })
-        }
+      const rs = c.createReadStream(remotePath, { highWaterMark: CHUNK })
+      const ws = fs.createWriteStream(localPath)
+      await this.copyStream(task.id, rs, ws, (n) => {
+        task.transferred += n
+        const now = Date.now()
+        if (now - last < 150) return
+        last = now
+        this.emit({ ...task })
       })
       task.status = 'done'
       task.transferred = task.total
       this.emit({ ...task })
     } catch (err) {
-      task.status = 'error'
-      task.error = translateError(err)
-      this.emit({ ...task })
-      throw new Error(task.error)
+      await this.failOrCancel(task, err, () => fs.promises.rm(localPath, { force: true }))
+      throw new Error(task.error ?? '下载失败')
     }
+  }
+
+  /**
+   * 传输出错时的收尾：区分「用户取消」与「真的失败」。
+   *
+   * 取消要做的额外动作是**清掉半截产物**——一个传了一半的文件留在那里，
+   * 用户下次看到会以为是完整的，比没有更糟。
+   */
+  private async failOrCancel(
+    task: TransferProgress,
+    err: unknown,
+    cleanup: () => Promise<unknown> | void
+  ): Promise<void> {
+    if (err instanceof TransferAborted) {
+      await Promise.resolve(cleanup()).catch(() => undefined)
+      task.status = 'cancelled'
+      task.error = ''
+      task.current = ''
+      this.emit({ ...task })
+      return
+    }
+    task.status = 'error'
+    task.error = translateError(err)
+    this.emit({ ...task })
   }
 
   /**
@@ -553,6 +716,12 @@ export class SftpService {
     }
     this.emit({ ...task })
 
+    /*
+     * 目标目录是不是本次新建的：取消时要清理，但**只能删自己建的**。
+     * 覆盖下载一个已存在的目录、中途取消，如果无脑 rm -r，
+     * 会把用户原本就在那儿的文件一起删掉 —— 那比留下半截文件严重得多。
+     */
+    let createdByUs = false
     try {
       const dirs: string[] = []
       const files: { rel: string; size: number }[] = []
@@ -563,6 +732,7 @@ export class SftpService {
       task.current = files.length ? files[0].rel : ''
       this.emit({ ...task })
 
+      createdByUs = !fs.existsSync(target)
       await fs.promises.mkdir(target, { recursive: true })
       for (const d of dirs) {
         await fs.promises.mkdir(nodePath.join(target, ...d.split('/')), { recursive: true })
@@ -575,14 +745,14 @@ export class SftpService {
         const local = nodePath.join(target, ...f.rel.split('/'))
         task.current = f.rel
         const base = done
-        await c.fastGet(remote, local, {
-          step: (transferred: number) => {
-            const now = Date.now()
-            if (now - last < 150) return
-            last = now
-            task.transferred = base + transferred
-            this.emit({ ...task })
-          }
+        const rs = c.createReadStream(remote, { highWaterMark: CHUNK })
+        const ws = fs.createWriteStream(local)
+        await this.copyStream(task.id, rs, ws, (n) => {
+          task.transferred = base + n
+          const now = Date.now()
+          if (now - last < 150) return
+          last = now
+          this.emit({ ...task })
         })
         done += f.size
         task.transferred = done
@@ -597,10 +767,11 @@ export class SftpService {
       this.emit({ ...task })
       return { needConfirm: false, target, files: files.length, bytes: done }
     } catch (err) {
-      task.status = 'error'
-      task.error = translateError(err)
-      this.emit({ ...task })
-      throw new Error(task.error)
+      // 取消时清掉本次新建的半个目录树；原有的目录一律不碰
+      await this.failOrCancel(task, err, () =>
+        createdByUs ? fs.promises.rm(target, { recursive: true, force: true }) : undefined
+      )
+      throw new Error(task.error ?? '下载失败')
     }
   }
 

@@ -1061,6 +1061,11 @@ body.col-resizing {
   background: var(--danger);
 }
 
+/* 用户主动取消：不是失败，用中性灰，别用红色吓人 */
+.transfer-bar > i.cancelled {
+  background: #c2c8d0;
+}
+
 .transfer-pct {
   width: 46px;
   text-align: right;
@@ -2671,4 +2676,28 @@ table.perl-table tbody tr.picked {
   border-radius: 6px;
   font-size: 12.5px;
   white-space: pre-wrap;
+}
+
+/* 端口被别的进程占住时的警示标记（已关闭进程面板） */
+.warn-chip {
+  font-size: 10px;
+  margin-left: 3px;
+  color: #b45309;
+}
+
+/* 冲突说明：跟在命令行下面，别把命令行挤走 */
+.closed-warn {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #a15c00;
+  line-height: 1.6;
+}
+
+/* 传输任务行尾的操作按钮：取消 / 移除 */
+.transfer-act {
+  flex: none;
+  margin-left: 8px;
+  min-width: 52px;
+  padding: 1px 8px;
+  font-size: 11.5px;
 }

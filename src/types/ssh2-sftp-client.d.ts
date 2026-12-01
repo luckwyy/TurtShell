@@ -66,5 +66,20 @@ declare module 'ssh2-sftp-client' {
       remotePath: string,
       options?: TransferOptions
     ): Promise<string>
+    /**
+     * 流式读/写。
+     *
+     * 库本身提供了（index.js 里的 createReadStream / createWriteStream），
+     * 只是自带的类型声明没写全。之所以要用它们而不是 fastGet / fastPut：
+     * 只有拿到流句柄才可能在中途 destroy，实现真正的「取消」。
+     */
+    createReadStream(
+      remotePath: string,
+      options?: { highWaterMark?: number; start?: number; end?: number; autoClose?: boolean }
+    ): import('node:stream').Readable
+    createWriteStream(
+      remotePath: string,
+      options?: { highWaterMark?: number; mode?: number; autoClose?: boolean }
+    ): import('node:stream').Writable
   }
 }

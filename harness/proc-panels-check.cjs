@@ -22,6 +22,7 @@ const SCRIPT = `(async () => {
     el.dispatchEvent(new Event('input', { bubbles: true }))
   }
   const out = {}
+  try {
 
   // panel=file 直接挂 FilePane（= 一个已连接的会话），不需要走连接弹窗
   await sleep(600)
@@ -78,36 +79,79 @@ const SCRIPT = `(async () => {
   const firstRow = qa('.perl-table tbody tr')[0]
   out.perlCells = firstRow ? [...firstRow.querySelectorAll('td')].map((td) => td.textContent.trim()) : []
 
-  /* ---------- ③ 已关闭进程 ---------- */
-  window.__closed = [
-    {
-      id: 'r1',
-      at: Date.now() - 60000,
-      pid: 1201,
-      sockets: [{ port: 53, proto: 'TCP', addr: '0.0.0.0' }],
-      file: '/usr/sbin/dnsmasq',
-      cmd: 'dnsmasq -k',
-      cwd: '/',
-      runCommand: "cd '/' && { nohup 'dnsmasq' '-k' > '/tmp/rfm-restart-r1.log' 2>&1 < /dev/null & echo \\"__PID__:$!\\"; }",
-      relaunchable: true
-    }
-  ]
+  /* ---------- ③ 已关闭进程：冲突态 ---------- */
+  const mk = (o) => ({
+    at: Date.now() - 60000,
+    pid: 1201,
+    cmd: 'dnsmasq -k',
+    cwd: '/',
+    // 注意：外层是模板字符串，这里用单引号包住、内部只用双引号，
+    // 否则 \" 会在注入前就被吃掉引号，整段脚本变成语法错误
+    runCommand: 'cd /opt/app && { nohup ./server.pl > /tmp/rfm-restart.log 2>&1 < /dev/null & echo "__PID__:$!"; }',
+    relaunchable: true,
+    ...o
+  })
+
   tabOf('已关闭进程').click()
   await sleep(700)
   out.closedHeads = heads()
-  out.closedRows = qa('.perl-table tbody tr.closed-row').length
-  out.closedText = q('.perl-table tbody')?.textContent.replace(/\\s+/g, ' ').trim() ?? ''
+
+  // (a) 端口被别人占着：按钮要禁用，并说清是谁占的
+  window.__closed = [
+    mk({
+      id: 'r1',
+      sockets: [{ port: 53, proto: 'TCP', addr: '0.0.0.0' }],
+      file: '/usr/sbin/dnsmasq',
+      state: 'conflict',
+      occupiedBy: [{ pid: 777, proc: 'nginx', file: '/usr/sbin/nginx', port: 53, proto: 'TCP' }]
+    })
+  ]
+  qa('.perl-head .btn').find((b) => b.textContent.trim() === '刷新').click()
+  await sleep(500)
+  out.conflictRows = qa('.perl-table tbody tr.closed-row').length
+  out.conflictWarnChip = !!q('.closed-row .warn-chip')
+  out.conflictWarnText = q('.closed-warn')?.textContent.replace(/\s+/g, ' ').trim() ?? ''
+  const cBtn = qa('.closed-row button').find((b) => b.textContent.includes('一键运行'))
+  out.conflictBtnDisabled = cBtn?.disabled
+  out.conflictBtnTitle = cBtn?.title || ''
+
+  // (b) 端口已被同一程序重新监听：列表里不该再留这条，并给出提示
+  window.__closed = []
+  window.__closedRecovered = [
+    mk({ id: 'r0', sockets: [{ port: 9098, proto: 'TCP', addr: '0.0.0.0' }], file: '/root/expend/expend4_client.pl' })
+  ]
+  qa('.perl-head .btn').find((b) => b.textContent.trim() === '刷新').click()
+  await sleep(500)
+  out.recoveredRows = qa('.perl-table tbody tr.closed-row').length
+  out.recoveredMsg = q('.ok-line')?.textContent.replace(/\s+/g, ' ').trim() ?? ''
+
+  // (c) 端口空着：正常可运行，点了之后记录消失
+  window.__closed = [
+    mk({
+      id: 'r2',
+      sockets: [{ port: 9098, proto: 'TCP', addr: '0.0.0.0' }],
+      file: '/root/expend/expend4_client.pl',
+      state: 'free',
+      occupiedBy: []
+    })
+  ]
+  qa('.perl-head .btn').find((b) => b.textContent.trim() === '刷新').click()
+  await sleep(500)
+  out.freeRows = qa('.perl-table tbody tr.closed-row').length
+  out.closedText = q('.perl-table tbody')?.textContent.replace(/\s+/g, ' ').trim() ?? ''
   out.closedCmdShown = (q('.closed-cmd code')?.textContent ?? '').includes('nohup')
+  const freeBtn = qa('.closed-row button').find((b) => b.textContent.includes('一键运行'))
+  out.hasRunBtn = !!freeBtn
+  out.freeBtnEnabled = !!freeBtn && !freeBtn.disabled
 
   window.__closedRuns = []
-  const runBtn = qa('.closed-row button').find((b) => b.textContent.includes('一键运行'))
-  out.hasRunBtn = !!runBtn
-  runBtn.click()
+  freeBtn.click()
   await sleep(600)
   out.closedRuns = (window.__closedRuns || []).map((x) => x.id)
   out.closedRowsAfter = qa('.perl-table tbody tr.closed-row').length
   out.closedOk = q('.ok-line')?.textContent.trim() ?? ''
 
+  } catch (e) { out.error = String((e && e.stack) || e) }
   return out
 })()`
 
@@ -122,6 +166,9 @@ app.whenReady().then(async () => {
       backgroundThrottling: false
     }
   })
+  win.webContents.on('console-message', (_e, level, message) => {
+    if (level >= 3) console.log('RENDERER ERROR: ' + message)
+  })
   const base =
     'file:///' +
     path.join(__dirname, '..', 'harness-dist', 'harness', 'index.html').replace(/\\/g, '/')
@@ -133,6 +180,7 @@ app.whenReady().then(async () => {
     out = await win.webContents.executeJavaScript(SCRIPT)
   } catch (e) {
     console.log('SCRIPT ERROR: ' + e.message)
+    console.log('STACK: ' + (e.stack || '(无)'))
     out = { error: e.message }
   }
   console.log(JSON.stringify(out, null, 2))
@@ -171,11 +219,19 @@ app.whenReady().then(async () => {
 
   check('已关闭进程面板有五个字段列', JSON.stringify(out.closedHeads) ===
     JSON.stringify(['原端口', '原协议', '原监听地址', '文件', '操作']), out.closedHeads)
-  check('记录正常显示', out.closedRows === 1, out.closedRows)
-  check('记录里有原端口/协议/地址/文件', /53/.test(out.closedText) && /TCP/.test(out.closedText) && /dnsmasq/.test(out.closedText), out.closedText.slice(0, 120))
+  check('端口被占时仍然显示这条记录', out.conflictRows === 1, out.conflictRows)
+  check('冲突行有警示标记', out.conflictWarnChip === true)
+  check('冲突时说明是谁占用', /nginx/.test(out.conflictWarnText) && /53/.test(out.conflictWarnText), out.conflictWarnText)
+  check('冲突时「一键运行」置灰', out.conflictBtnDisabled === true)
+  check('置灰原因写进 title', /nginx/.test(out.conflictBtnTitle), out.conflictBtnTitle)
+  check('已恢复的记录不再显示', out.recoveredRows === 0, out.recoveredRows)
+  check('已恢复时给出提示', /已自动移除/.test(out.recoveredMsg), out.recoveredMsg)
+  check('端口空着时正常显示', out.freeRows === 1, out.freeRows)
+  check('端口空着时按钮可点', out.freeBtnEnabled === true)
+  check('记录里有原端口/协议/地址/文件', /9098/.test(out.closedText) && /TCP/.test(out.closedText) && /expend4_client/.test(out.closedText), out.closedText.slice(0, 120))
   check('一键运行命令原样展示', out.closedCmdShown === true)
   check('有「一键运行」按钮', out.hasRunBtn === true)
-  check('点一键运行调用了重跑接口', JSON.stringify(out.closedRuns) === JSON.stringify(['r1']), out.closedRuns)
+  check('点一键运行调用了重跑接口', JSON.stringify(out.closedRuns) === JSON.stringify(['r2']), out.closedRuns)
   check('重跑成功后该行消失', out.closedRowsAfter === 0, out.closedRowsAfter)
 
   console.log('==== ' + pass + '/' + all + ' 通过')

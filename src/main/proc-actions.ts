@@ -2,6 +2,8 @@ import type { RemoteShell } from './remote-exec'
 import { posixBasename, q } from './util'
 import { captureLaunch, isProtectedProc, killProcess, type KillResult } from './procs'
 import { addClosed, listClosed, makeRecord, removeClosed, type ClosedProc } from './closed-store'
+import { describeOccupiers, evaluateClosed, type ClosedEvaluation } from './closed-state'
+import { listPorts } from './net'
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -45,6 +47,30 @@ export async function killAndRemember(shell: RemoteShell, key: string, pid: numb
   return { kill, record }
 }
 
+/**
+ * 取「已关闭进程」列表，并顺手清掉已经恢复的那些。
+ *
+ * 恢复的判据是**端口**（见 closed-state.ts）：用户没用「一键运行」、
+ * 而是自己在终端里把手动起了起来，只要那个端口又被同一个文件监听，
+ * 这条记录的目标就已经达成，留着只会让人以为服务还停着。
+ *
+ * 采集放在这里做（而不是渲染层）：判断要的是真实的端口快照，
+ * 让界面去猜只会猜错，还得再来回传一次数据。
+ */
+export async function listClosedEvaluated(
+  shell: RemoteShell,
+  key: string
+): Promise<ClosedEvaluation> {
+  const recs = listClosed(key)
+  // 一条都没有就不必去跑 ss / ps 了
+  if (recs.length === 0) return { records: [], recovered: [] }
+
+  const { rows } = await listPorts(shell)
+  const ev = evaluateClosed(recs, rows)
+  for (const r of ev.recovered) removeClosed(key, r.id)
+  return ev
+}
+
 export interface RelaunchResult {
   pid: number
   /** 启动后进程是否仍活着 */
@@ -64,6 +90,30 @@ export async function relaunch(shell: RemoteShell, key: string, id: string): Pro
   if (!rec) throw new Error('找不到这条记录（可能已经被删除）')
   if (!rec.relaunchable || !rec.runCommand) {
     throw new Error('这条记录没有可执行的启动命令（关闭时没能读到它的命令行），只能手动启动')
+  }
+
+  /*
+   * 起之前先看端口。
+   *
+   * 界面上的按钮虽然会按快照置灰，但快照和点击之间隔着几秒（面板 5 秒刷一次），
+   * 足够用户手动把一个服务起起来。这时候如果照旧执行，脚本会 bind 失败退出，
+   * 用户看到的是「启动失败 + 一段 Perl 报错」，得自己从日志里读出「端口被占」。
+   * 在这里直接说清楚，比让他看日志省事得多。
+   */
+  if (rec.sockets.length > 0) {
+    const { rows } = await listPorts(shell)
+    const ev = evaluateClosed([rec], rows)
+    const conflicted = ev.records.find((r) => r.state === 'conflict')
+    if (conflicted && conflicted.occupiedBy.length > 0) {
+      const ports = [...new Set(conflicted.occupiedBy.map((o) => `${o.port}/${o.proto}`))].join('、')
+      throw new Error(
+        `端口 ${ports} 已被 ${describeOccupiers(conflicted.occupiedBy)} 占用，无法重新启动。` +
+          `如果那个进程就是你要恢复的服务，这条记录已经没有用了，可以直接删掉。`
+      )
+    }
+    if (ev.recovered.some((r) => r.id === id)) {
+      throw new Error('这个服务已经在运行（原端口已被同一程序重新监听），记录已清理，无需再次启动。')
+    }
   }
 
   const r = await shell.exec(rec.runCommand, 20000)
