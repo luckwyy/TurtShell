@@ -155,6 +155,239 @@ const editor = ref({
   msg: ''
 })
 
+/* ---------- 编辑器内的查找 ---------- */
+
+/**
+ * 查找状态。
+ *
+ * 为什么用「选中」而不是自绘高亮层：textarea 里的文字不是 DOM 节点，
+ * 没法像普通元素那样给匹配包 <mark>。要做出「全部匹配高亮」只能再铺一层
+ * 等宽的 div 复刻排版，然后同步滚动 —— 而 textarea 与 div 的**软换行断行点**
+ * 并不保证逐像素一致（长行、中英混排尤其明显），一旦错位，高亮会飘在别的行上，
+ * 比不做高亮更糟。
+ *
+ * 所以这里走「跳转 + 原生选中」：选中态本身就是系统高亮，位置绝对准确，
+ * 配合 n/N 计数和上/下跳转，找配置项这个场景够用。
+ */
+const find = ref({
+  open: false,
+  q: '',
+  /** 区分大小写 */
+  caseSensitive: false,
+  /** 当前停在第几个匹配（0 基） */
+  index: 0,
+  /** 是否已经跳转过：没跳过时按「下一个」要落在第一个，而不是第二个 */
+  jumped: false
+})
+
+const editorEl = ref<HTMLTextAreaElement | null>(null)
+const findInput = ref<HTMLInputElement | null>(null)
+
+/** 匹配上限：极端文件（满屏同一个词）不必把几十万个区间都算出来 */
+const MAX_HITS = 5000
+
+/** 在文本里找出全部匹配区间（不区分大小写时按小写比对） */
+function scanHits(text: string, q: string, caseSensitive: boolean): { start: number; end: number }[] {
+  if (!q) return []
+  let hay = text
+  let needle = q
+  if (!caseSensitive) {
+    const lowerHay = text.toLowerCase()
+    const lowerNeedle = q.toLowerCase()
+    // 少数语言的大小写转换会改变长度（比如 ß → ss），一旦变了就没法用下标换算回原文，
+    // 这时退回区分大小写，宁可少匹配也不能把选区落在错的位置
+    if (lowerHay.length === text.length && lowerNeedle.length === q.length) {
+      hay = lowerHay
+      needle = lowerNeedle
+    }
+  }
+  const out: { start: number; end: number }[] = []
+  let i = hay.indexOf(needle)
+  const step = Math.max(1, needle.length)
+  while (i >= 0 && out.length < MAX_HITS) {
+    out.push({ start: i, end: i + needle.length })
+    i = hay.indexOf(needle, i + step)
+  }
+  return out
+}
+
+const findHits = computed(() =>
+  find.value.open ? scanHits(editor.value.content, find.value.q, find.value.caseSensitive) : []
+)
+
+const findTotal = computed(() => findHits.value.length)
+
+/** 计数文案：还没输入时留空，没命中单独标红 */
+const findLabel = computed(() => {
+  if (!find.value.q) return ''
+  if (findTotal.value === 0) return '无匹配'
+  const pos = Math.min(find.value.index, findTotal.value - 1) + 1
+  return `${pos} / ${findTotal.value}`
+})
+
+function openFind(): void {
+  if (!editor.value.open) return
+  find.value.open = true
+  // 先把当前选中的文字带进搜索框（选中一段再按 Ctrl+F 是常见习惯）
+  const ta = editorEl.value
+  if (ta && ta.selectionStart !== ta.selectionEnd) {
+    const picked = editor.value.content.slice(ta.selectionStart, ta.selectionEnd)
+    // 跨行选中不适合当搜索词
+    if (picked && !picked.includes('\n')) find.value.q = picked
+  }
+  find.value.jumped = false
+  void nextTick(() => {
+    findInput.value?.focus()
+    findInput.value?.select()
+  })
+}
+
+function closeFind(): void {
+  find.value.open = false
+  find.value.jumped = false
+  // 焦点交回编辑区，用户可以接着改
+  void nextTick(() => editorEl.value?.focus())
+}
+
+function toggleCase(): void {
+  find.value.caseSensitive = !find.value.caseSensitive
+  find.value.jumped = false
+  find.value.index = 0
+  findInput.value?.focus()
+}
+
+/**
+ * 把某个匹配滚到视野中间。
+ *
+ * 为什么不能只靠 `setSelectionRange` 自动滚：
+ * textarea 未聚焦时浏览器记着的光标位置在**文本末尾**，
+ * `focus()` 会先把视图滚到那儿；这个滚动会盖掉紧随其后的
+ * `setSelectionRange` 所触发的滚动 —— 表现就是「选中位置对了，视图却停在文件末尾」。
+ *
+ * 所以这里自己算：用一个和 textarea 完全同宽同字体的镜像元素，
+ * 量出「光标之前的文本」有多高，那个高度就是匹配所在的行位置。
+ * 只有测量才敢处理软换行（长行折行后行高不等于「行号 × 行距」）。
+ */
+function scrollOffsetIntoView(ta: HTMLTextAreaElement, offset: number): void {
+  const cs = getComputedStyle(ta)
+  const mirror = document.createElement('div')
+  const paddingX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)
+  const width = Math.max(0, ta.clientWidth - paddingX)
+
+  mirror.style.cssText = [
+    'position:absolute',
+    'left:0',
+    'top:0',
+    'visibility:hidden',
+    'pointer-events:none',
+    `width:${width}px`,
+    `font:${cs.font}`,
+    `line-height:${cs.lineHeight}`,
+    `letter-spacing:${cs.letterSpacing}`,
+    `padding:${cs.paddingTop} ${cs.paddingRight} ${cs.paddingBottom} ${cs.paddingLeft}`,
+    `tab-size:${cs.tabSize}`,
+    'white-space:pre-wrap',
+    'overflow-wrap:break-word',
+    'word-break:normal',
+    'box-sizing:border-box'
+  ].join(';')
+
+  // 末尾补一个零宽字符：匹配正好落在文末时，空的最后一行也要占高度
+  mirror.textContent = ta.value.slice(0, offset) + '\u200b'
+  document.body.appendChild(mirror)
+  const y = mirror.getBoundingClientRect().height
+  mirror.remove()
+
+  // 放在上方 1/3 处而不是正中：继续往下找时，后面的内容还在视野里
+  const target = Math.max(0, y - ta.clientHeight / 3)
+  ta.scrollTop = Math.min(target, ta.scrollHeight - ta.clientHeight)
+}
+
+/**
+ * 跳到第 i 个匹配（自动绕回）。
+ */
+function applyHit(i: number): void {
+  const hits = findHits.value
+  if (hits.length === 0) return
+  const idx = ((i % hits.length) + hits.length) % hits.length
+  find.value.index = idx
+  const ta = editorEl.value
+  if (!ta) return
+  const h = hits[idx]
+  ta.focus()
+  ta.setSelectionRange(h.start, h.end)
+  scrollOffsetIntoView(ta, h.start)
+}
+
+function findNext(dir: 1 | -1): void {
+  const n = findTotal.value
+  if (n === 0) return
+  let i: number
+  if (!find.value.jumped) {
+    i = dir === 1 ? 0 : n - 1
+  } else {
+    i = find.value.index + dir
+  }
+  find.value.jumped = true
+  applyHit(i)
+}
+
+/**
+ * 当前光标/选区是否正好停在「查找结果的那一处」。
+ *
+ * 用来决定 Enter 该干什么：跳转之后焦点在编辑区（否则选区看不见），
+ * 这时候如果 Enter 走默认行为，就会在文件里**插入一个换行**——
+ * 用户只是想「继续找下一个」，结果把内容改了，这是不可接受的。
+ */
+function isAtCurrentHit(): boolean {
+  const ta = editorEl.value
+  const hits = findHits.value
+  if (!ta || !find.value.jumped) return false
+  const h = hits[find.value.index]
+  return !!h && ta.selectionStart === h.start && ta.selectionEnd === h.end
+}
+
+/**
+ * 编辑区里的按键。
+ *
+ * - 停在查找结果上按 Enter / Shift+Enter → 继续找下一个 / 上一个（不插换行）
+ * - 其余情况 Enter 正常换行；用户自己把光标挪开后就不再拦截
+ */
+function onEditorKey(ev: KeyboardEvent): void {
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 's') {
+    ev.preventDefault()
+    void saveEditor()
+    return
+  }
+  if (ev.key === 'Enter' && find.value.open && isAtCurrentHit()) {
+    ev.preventDefault()
+    findNext(ev.shiftKey ? -1 : 1)
+  }
+}
+
+/** 搜索框里的按键：Enter 下一个、Shift+Enter 上一个、Esc 关闭 */
+function onFindKey(ev: KeyboardEvent): void {
+  if (ev.key === 'Enter') {
+    ev.preventDefault()
+    findNext(ev.shiftKey ? -1 : 1)
+    return
+  }
+  if (ev.key === 'Escape') {
+    ev.preventDefault()
+    ev.stopPropagation()
+    closeFind()
+  }
+}
+
+// 搜索词或大小写开关一变，就当作「还没跳过」，让下一次 Enter 落在第一个
+watch(
+  () => [find.value.q, find.value.caseSensitive],
+  () => {
+    find.value.jumped = false
+    find.value.index = 0
+  }
+)
+
 function toolDo(fn: () => void | Promise<void>): void {
   tools.value = false
   void fn()
@@ -478,6 +711,8 @@ async function saveEditor(): Promise<void> {
 
 function closeEditor(): void {
   editor.value.open = false
+  // 下次打开是另一个文件，沿用上次的搜索词只会莫名其妙
+  find.value = { open: false, q: '', caseSensitive: false, index: 0, jumped: false }
 }
 
 async function renameEntry(e: RemoteEntry): Promise<void> {
@@ -1147,6 +1382,24 @@ function onKey(ev: KeyboardEvent): void {
   // 抢走会让用户根本没法在终端里正常输入
   if (sideTab.value === 'term') return
 
+  /*
+   * 编辑器里 Ctrl+F / Cmd+F 打开查找。
+   *
+   * 放在「输入框只放行 Esc」那条判断**之前**：搜索框本身也是 input，
+   * 若放在后面，用户在搜索框里再按一次 Ctrl+F 就会被拦掉（想重新聚焦时很别扭）。
+   * 这里不自己复用浏览器的查找：Electron 没有默认查找栏，按下什么都不会发生。
+   */
+  if (
+    (ev.ctrlKey || ev.metaKey) &&
+    !ev.altKey &&
+    ev.key.toLowerCase() === 'f' &&
+    editor.value.open
+  ) {
+    ev.preventDefault()
+    openFind()
+    return
+  }
+
   // 弹窗打开时按键交给弹窗自己；只有「后台运行」用 Esc 关闭
   if (textDlg.value.open || confirmDlg.value.open || runDlg.value.open) {
     if (ev.key === 'Escape' && runDlg.value.open && !runDlg.value.busy) {
@@ -1162,6 +1415,11 @@ function onKey(ev: KeyboardEvent): void {
   if (ev.key === 'Escape') {
     if (picker.value.open) {
       closePicker()
+      return
+    }
+    // 查找开着时，Esc 先收起查找栏，别把整个编辑器关掉（还可能丢了未保存的改动）
+    if (editor.value.open && find.value.open) {
+      closeFind()
       return
     }
     if (editor.value.open) closeEditor()
@@ -1774,12 +2032,52 @@ defineExpose({
           <button class="btn ghost sm" @click="closeEditor">关闭</button>
         </div>
 
+        <!-- 查找栏：Ctrl+F 呼出，Esc 收起 -->
+        <div v-if="find.open" class="editor-find">
+          <input
+            ref="findInput"
+            v-model="find.q"
+            class="editor-find-input"
+            placeholder="在文件中查找"
+            spellcheck="false"
+            autocomplete="off"
+            @keydown="onFindKey"
+          />
+          <span
+            class="editor-find-count"
+            :class="{ 'is-none': find.q && findTotal === 0 }"
+            :title="find.q ? `共 ${findTotal} 处匹配` : ''"
+            >{{ findLabel }}</span
+          >
+          <button
+            class="btn sm"
+            :disabled="findTotal === 0"
+            title="上一个匹配（Shift + Enter）"
+            @click="findNext(-1)"
+          >
+            ↑
+          </button>
+          <button class="btn sm" :disabled="findTotal === 0" title="下一个匹配（Enter）" @click="findNext(1)">
+            ↓
+          </button>
+          <button
+            class="btn sm"
+            :class="{ 'is-on': find.caseSensitive }"
+            title="区分大小写"
+            @click="toggleCase"
+          >
+            Aa
+          </button>
+          <button class="btn ghost sm" title="关闭查找（Esc）" @click="closeFind">✕</button>
+        </div>
+
         <textarea
+          ref="editorEl"
           v-model="editor.content"
           class="editor-area"
           spellcheck="false"
           :readonly="editor.saving"
-          @keydown.ctrl.s.prevent="saveEditor"
+          @keydown="onEditorKey"
         />
 
         <div v-if="editor.msg" class="editor-note">
@@ -1787,7 +2085,7 @@ defineExpose({
         </div>
 
         <div class="modal-foot">
-          <span class="hint">Ctrl + S 保存 · 按原编码与原换行写回</span>
+          <span class="hint">Ctrl + S 保存 · Ctrl + F 查找 · 按原编码与原换行写回</span>
           <div class="spacer" />
           <button class="btn" @click="closeEditor">取消</button>
           <button class="btn primary" :disabled="editor.saving" @click="saveEditor">
