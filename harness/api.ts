@@ -60,6 +60,10 @@ const ok = (data: unknown) => Promise.resolve({ ok: true, data })
  * 造一条 Perl 进程记录（字段与主进程 listPerl 对齐：九列要用的都在）。
  * 显式列出来而不是随便给几个字段，是为了在字段改名时能立刻发现漏改。
  */
+/** 一份最小但合法的 PDF，用来验证预览链路（真内核能渲染出 "PDF PREVIEW OK"） */
+const MIN_PDF_B64 =
+  'JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA1OTUgODQyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA4NiA+PgpzdHJlYW0KQlQgL0YxIDM2IFRmIDYwIDcwMCBUZCAoUERGIFBSRVZJRVcgT0spIFRqIEVUCkJUIC9GMSAxOCBUZiA2MCA2NTAgVGQgKGxpbmUgdHdvKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDM3NiAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjQ0NgolJUVPRgo='
+
 function proc(o: {
   pid: number
   ppid: number
@@ -160,6 +164,37 @@ const impl: Record<string, (...a: unknown[]) => unknown> = {
     const w = window as unknown as { __copies?: unknown[] }
     w.__copies = (w.__copies ?? []).concat([{ sid, from: String(from), destDir: String(destDir) }])
     return ok(String(destDir))
+  },
+  /* ---------- PDF 预览窗口 ---------- */
+  openPdfWindow: (sid: unknown, p: unknown, name: unknown) => {
+    const w = window as unknown as {
+      __previews?: Record<string, { tooLarge?: boolean; size?: number }>
+      __previewOpens?: unknown[]
+    }
+    w.__previewOpens = (w.__previewOpens ?? []).concat([{ sid, path: String(p), name: String(name) }])
+    const f = (w.__previews ?? {})[String(p)]
+    if (f?.tooLarge) {
+      return ok({ tooLarge: true, size: f.size ?? 31 * 1024 * 1024, limit: 20 * 1024 * 1024 })
+    }
+    return ok({ tooLarge: false, size: f?.size ?? 629, limit: 20 * 1024 * 1024 })
+  },
+  /* ---------- 预览：读取原始字节 ---------- */
+  readBinary: (sid: unknown, p: unknown) => {
+    const w = window as unknown as {
+      __binaries?: Record<string, { b64?: string; tooLarge?: boolean; size?: number }>
+      __binaryReads?: string[]
+    }
+    const path = String(p ?? '')
+    w.__binaryReads = (w.__binaryReads ?? []).concat(path)
+    const f = (w.__binaries ?? {})[path]
+    if (f?.tooLarge) {
+      return ok({ tooLarge: true, size: f.size ?? 30 * 1024 * 1024, limit: 20 * 1024 * 1024, data: null })
+    }
+    const b64 = f?.b64 ?? MIN_PDF_B64
+    const bin = atob(b64)
+    const arr = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i)
+    return ok({ tooLarge: false, size: arr.length, limit: 20 * 1024 * 1024, data: arr })
   },
   /* ---------- 在线编辑：打开（判断文本 + 编码）、保存 ---------- */
   openText: (sid: unknown, p: unknown) => {

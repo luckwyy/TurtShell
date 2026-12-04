@@ -26,7 +26,11 @@ export default defineConfig({
     },
     build: {
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/renderer/index.html') }
+        input: {
+          index: resolve(__dirname, 'src/renderer/index.html'),
+          // PDF 预览是独立窗口，入口单独一份
+          preview: resolve(__dirname, 'src/renderer/preview.html')
+        }
       }
     },
     plugins: [vue()]

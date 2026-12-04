@@ -28,6 +28,7 @@ import {
   type TextEol
 } from '../types'
 import { useColResize } from '../composables/use-col-resize'
+import { useModalResize } from '../composables/use-modal-resize'
 import { ActiveKey, SidKey, showHidden, sideOpen } from '../session'
 import { createDirSync, DirSyncKey } from '../dir-sync'
 import { createTerminalStore, TerminalKey } from '../terminal-store'
@@ -153,6 +154,25 @@ const editor = ref({
   eol: 'lf' as TextEol,
   saving: false,
   msg: ''
+})
+
+/* ---------- 编辑器窗口大小 ---------- */
+
+/**
+ * 编辑器默认 820×560，可以拖边缘/四角改，尺寸记在本地。
+ * 812 行的配置文件挤在固定 430px 高的框里翻起来很难受，让用户自己决定。
+ */
+const {
+  style: editorStyle,
+  dragging: editorResizing,
+  start: startEditorResize,
+  startDrag: startEditorDrag
+} = useModalResize({
+  key: 'rfm.editor.size',
+  defaultW: 820,
+  defaultH: 560,
+  minW: 420,
+  minH: 320
 })
 
 /* ---------- 编辑器内的查找 ---------- */
@@ -575,7 +595,47 @@ function openEntry(e: RemoteEntry): void {
     void load(join(currentPath.value, e.name))
     return
   }
+  // PDF 走预览，别丢进「是不是文本」那条路（那里 2MB 上限，还会白白探一遍二进制）
+  if (/\.pdf$/i.test(e.name)) {
+    void openPdf(e)
+    return
+  }
   void openOrDownload(e)
+}
+
+/* ---------- PDF 预览 ---------- */
+
+/**
+ * 双击 PDF：交给主进程开一个**独立的预览窗口**。
+ *
+ * 不再用应用内的模态框，因为那个同一时刻只能有一个；独立窗口可以同时开好几份
+ * （对文档比内容很常见），而且每个窗口是单独的渲染进程，关掉即释放它那份内存。
+ * 拖动、缩放、最小化也直接由系统窗口提供，不用自己再实现一遍。
+ */
+async function openPdf(e: RemoteEntry): Promise<void> {
+  const full = join(currentPath.value, e.name)
+  errMsg.value = ''
+  clearNotice()
+  beginBlock('正在读取 PDF…')
+  let tooLarge: { size: number; limit: number } | null = null
+  try {
+    const res = await window.api.openPdfWindow(sid, full, e.name)
+    if (!res.ok) {
+      errMsg.value = res.error
+      return
+    }
+    if (res.data.tooLarge) tooLarge = { size: res.data.size, limit: res.data.limit }
+  } finally {
+    endBlock()
+  }
+  if (!tooLarge) return
+  // 超过预览上限就退回下载；提示放在 download 之后，它会 clearNotice
+  await download(e)
+  showNotice(
+    `「${e.name}」${(tooLarge.size / 1048576).toFixed(1)} MB，超过 ${Math.round(
+      tooLarge.limit / 1048576
+    )} MB 预览上限，已改为下载`
+  )
 }
 
 /**
@@ -2016,10 +2076,16 @@ defineExpose({
       </div>
     </div>
 
-    <!-- TXT 在线编辑 -->
-    <div v-if="editor.open" class="mask" style="z-index: 320">
-      <div class="modal editor-modal">
-        <div class="modal-head">
+    <!-- 文本在线编辑 -->
+    <div
+      v-if="editor.open"
+      class="mask"
+      :class="{ 'is-resizing': editorResizing }"
+      style="z-index: 320"
+    >
+      <div class="modal editor-modal" :style="editorStyle">
+        <!-- 按住标题栏可以拖动整个窗口（点在按钮上不会触发） -->
+        <div class="modal-head" @pointerdown="startEditorDrag">
           <h2>{{ editor.name }}</h2>
           <div class="spacer" />
           <!-- 编码与换行写在这里：保存会按原样写回，用户看得见才不会担心被改格式 -->
@@ -2092,6 +2158,16 @@ defineExpose({
             {{ editor.saving ? '保存中…' : '保存到服务器' }}
           </button>
         </div>
+
+        <!-- 拖边缘 / 四角改窗口大小 -->
+        <div class="rz n" @pointerdown="startEditorResize('n', $event)" />
+        <div class="rz s" @pointerdown="startEditorResize('s', $event)" />
+        <div class="rz w" @pointerdown="startEditorResize('w', $event)" />
+        <div class="rz e" @pointerdown="startEditorResize('e', $event)" />
+        <div class="rz nw" @pointerdown="startEditorResize('nw', $event)" />
+        <div class="rz ne" @pointerdown="startEditorResize('ne', $event)" />
+        <div class="rz sw" @pointerdown="startEditorResize('sw', $event)" />
+        <div class="rz se" @pointerdown="startEditorResize('se', $event)" />
       </div>
     </div>
 

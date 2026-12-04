@@ -7,6 +7,15 @@ import nodePath from 'node:path'
 import { CONNECT_CANCEL_MSG, CONNECT_TIMEOUT_MS, CONNECT_TIMEOUT_MSG } from '../shared/connect'
 import { decodeText, encodeText, sniffText, type Eol, type TextEncoding, type TextMeta } from './textprobe'
 
+/** 读原始字节的结果：超限是正常分支，用 tooLarge 表达而不是抛错 */
+export interface ReadBinaryResult {
+  tooLarge: boolean
+  size: number
+  /** 当前上限，界面提示里要用 */
+  limit: number
+  data: Buffer | null
+}
+
 /**
  * 打开文件准备编辑的结果。
  * text 为 false 时 content 一定是空串，reason 说明为什么不能编辑（二进制 / 太大）。
@@ -362,6 +371,39 @@ export class SftpService {
 
   /** 在线编辑允许的最大文件尺寸 */
   static readonly MAX_EDIT_BYTES = 2 * 1024 * 1024
+
+  /**
+   * 预览允许的最大文件尺寸。
+   *
+   * 比编辑上限放宽很多（PDF 几 MB 很常见），但也不能无限：
+   * 字节要经 IPC 从主进程送到渲染层（结构化克隆），几十 MB 会明显卡顿，
+   * 而且整份文件都躺在内存里。超过就走「下载到本地再看」。
+   */
+  static readonly MAX_PREVIEW_BYTES = 20 * 1024 * 1024
+
+  /**
+   * 读取原始字节（预览用）。
+   *
+   * 与 openText 分开：那条路会做二进制探测、还有 2MB 上限，
+   * 拿它读 PDF 只会得到「这不是文本」。
+   *
+   * 超过上限不抛错，而是返回 tooLarge —— 调用方要据此**改为下载**，
+   * 这是正常分支，不该当异常处理。
+   */
+  async readBinary(
+    remotePath: string,
+    maxBytes: number = SftpService.MAX_PREVIEW_BYTES
+  ): Promise<ReadBinaryResult> {
+    const c = this.need()
+    const st = await c.stat(remotePath)
+    const size = typeof st.size === 'number' ? st.size : 0
+    if (size > maxBytes) {
+      return { tooLarge: true, size, limit: maxBytes, data: null }
+    }
+    const raw = await c.get(remotePath)
+    const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw))
+    return { tooLarge: false, size: buf.length, limit: maxBytes, data: buf }
+  }
 
   /**
    * 打开文件准备编辑。

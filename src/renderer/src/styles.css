@@ -1358,6 +1358,9 @@ body.col-resizing {
 
 .editor-modal .modal-head {
   gap: 10px;
+  /* 标题栏可拖动：光标提示可抓，拖动时别把文件名选中 */
+  cursor: move;
+  user-select: none;
 }
 
 .editor-modal .modal-head h2 {
@@ -2750,3 +2753,47 @@ table.perl-table tbody tr.picked {
   border-color: #a9c8f5;
   color: #1d4ed8;
 }
+
+/* ---------- 可拖动调整大小的模态框 ---------- */
+
+/*
+ * 拖动热区：贴在 modal 内侧。放在外侧（负偏移）会被 .modal 的 overflow:hidden 裁掉。
+ * 只占 6px，不影响内容点击；四角 14px 见方，方便抓。
+ */
+.modal {
+  position: relative;
+}
+
+.rz {
+  position: absolute;
+  z-index: 6;
+  touch-action: none;
+}
+
+.rz.n { top: 0; left: 14px; right: 14px; height: 6px; cursor: ns-resize; }
+.rz.s { bottom: 0; left: 14px; right: 14px; height: 6px; cursor: ns-resize; }
+.rz.w { left: 0; top: 14px; bottom: 14px; width: 6px; cursor: ew-resize; }
+.rz.e { right: 0; top: 14px; bottom: 14px; width: 6px; cursor: ew-resize; }
+.rz.nw { left: 0; top: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+.rz.ne { right: 0; top: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+.rz.sw { left: 0; bottom: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+.rz.se { right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+
+/* 拖动时压住所有内部交互（按钮 hover、文本选中），指针经过 iframe 也不至于抖 */
+.mask.is-resizing,
+.mask.is-resizing .rz {
+  user-select: none;
+}
+
+.mask.is-resizing iframe {
+  pointer-events: none;
+}
+
+/* ---------- 编辑器：高度交给窗口，textarea 撑满剩余空间 ---------- */
+
+.editor-modal .editor-area {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+

@@ -1,6 +1,6 @@
 {
   "name": "remote-file-manager",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "description": "SFTP 远程文件管理器",
   "main": "./out/main/index.js",
   "author": "",

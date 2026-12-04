@@ -302,6 +302,21 @@ const api = {
     ipcRenderer.invoke('fs:move', sid, from, destDir) as Promise<Envelope<string>>,
   copyEntry: (sid: string, from: string, destDir: string) =>
     ipcRenderer.invoke('fs:copy', sid, from, destDir) as Promise<Envelope<string>>,
+  /** 打开一个独立的 PDF 预览窗口（可多开）。tooLarge 为 true 时应改为下载 */
+  openPdfWindow: (sid: string, p: string, name: string) =>
+    ipcRenderer.invoke('preview:openPdf', sid, p, name) as Promise<
+      Envelope<{ tooLarge: boolean; size: number; limit: number }>
+    >,
+  /** 预览窗口凭 token 取一次文件字节 */
+  previewGet: (token: string) =>
+    ipcRenderer.invoke('preview:get', token) as Promise<
+      Envelope<{ name: string; size: number; data: Uint8Array }>
+    >,
+  /** 读取原始字节（PDF 预览用）。tooLarge 为 true 时应改为下载 */
+  readBinary: (sid: string, p: string) =>
+    ipcRenderer.invoke('sftp:readBinary', sid, p) as Promise<
+      Envelope<{ tooLarge: boolean; size: number; limit: number; data: Uint8Array | null }>
+    >,
   openText: (sid: string, p: string) =>
     ipcRenderer.invoke('sftp:openText', sid, p) as Promise<Envelope<OpenTextResult>>,
   writeText: (sid: string, p: string, content: string, meta: TextMeta) =>

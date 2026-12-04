@@ -7,6 +7,7 @@ import { RemoteShell } from './remote-exec'
 import { listPerl, runPerl, diagnosePerl, type RunOptions } from './perl'
 import { listPorts } from './net'
 import { killAndRemember, listClosedEvaluated, relaunch } from './proc-actions'
+import { closeAllPreviewWindows, openPdfWindow, takePendingPdf } from './preview-window'
 import { clearClosed, removeClosed, serverKey } from './closed-store'
 import { readSysStatus } from './sysinfo'
 import { readClipboardFiles } from './clipboard-files'
@@ -175,7 +176,13 @@ function createWindow(): void {
       preload: nodePath.join(__dirname, '../preload/index.js'),
       sandbox: false,
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      /*
+       * 打开 Chromium 的插件机制 —— Electron 的内置 PDF 阅读器就挂在它上面。
+       * PDF 预览就是把字节包成 blob URL 丢给一个 iframe 渲染，
+       * 不需要引 pdf.js 那类几 MB 的库。
+       */
+      plugins: true
     }
   })
 
@@ -191,6 +198,23 @@ function createWindow(): void {
   } else {
     mainWindow.loadFile(nodePath.join(__dirname, '../renderer/index.html'))
   }
+
+  mainWindow.on('closed', () => {
+    /*
+     * 主界面关掉就把预览窗口一起收走。
+     * 否则会剩下几个「孤儿窗口」，应用既不退出、用户也没法再回到主界面 ——
+     * 在任务管理器里才关得掉，比直接一起关掉难受得多。
+     */
+    closeAllPreviewWindows()
+    mainWindow = null
+  })
+}
+
+/** 预览窗口该加载哪个页面（开发走 dev server，打包走 asar 里的 preview.html） */
+function previewPageUrl(): string {
+  const dev = process.env['ELECTRON_RENDERER_URL']
+  if (dev) return `${dev}/preview.html`
+  return 'file:///' + nodePath.join(__dirname, '../renderer/preview.html').replace(/\\/g, '/')
 }
 
 function registerIpc(): void {
@@ -436,6 +460,36 @@ function registerIpc(): void {
       () => need(sid).sftp.remove(p, isDir),
       () => (isDir ? '目录' : '文件')
     )
+  )
+
+  /* ---------- PDF 预览窗口 ----------
+     每次双击都新开一个独立窗口，可以同时看几份文档；
+     字节由主进程按 token 暂存，窗口加载后凭 token 取一次。 */
+  ipcMain.handle('preview:openPdf', (_e, sid: string, p: string, name: string) =>
+    wrap(() =>
+      openPdfWindow(
+        need(sid).sftp,
+        p,
+        name,
+        nodePath.join(__dirname, '../preload/index.js'),
+        previewPageUrl()
+      )
+    )
+  )
+
+  ipcMain.handle('preview:get', (_e, token: string) =>
+    wrap(() => {
+      const item = takePendingPdf(token)
+      if (!item) throw new Error('预览数据已失效，请重新双击这个文件')
+      return { name: item.name, size: item.bytes.length, data: item.bytes }
+    })
+  )
+
+  /* 预览：读取原始字节。
+     PDF 要的是字节而不是文本，单独开一条通道，
+     免得被 openText 的 2MB 编辑上限和「是不是文本」的判断挡住。 */
+  ipcMain.handle('sftp:readBinary', (_e, sid: string, p: string) =>
+    wrap(() => need(sid).sftp.readBinary(p))
   )
 
   /* 打开文本准备编辑：双击每个文件都会先走一次（用来判断是不是二进制），
